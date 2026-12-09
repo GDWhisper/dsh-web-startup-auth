@@ -431,10 +431,30 @@ typecheck 0 错 / **236/236** / `npm run build` 后 `lib/` 与入库产物逐字
 
 另有一处结构性变化要注意：`0.2.3-alpha.4` 里 `dsh-client-remote-connection` 把 **`/` 本身注册成 `{ kind: 'exact', path: '/', auth: 'anonymous', resource }`**（配对/二维码登录的落地页，`readRoot`），不再是 0.2.2 行的「fallback 独占 `/`」。我们的回环补签与 `/` 守卫挂在 `serveResource` 分发点，因此仍能拦到；但**适配时必须显式给它 `auth: 'anonymous'` 并让它自己处理未认证者**，否则上游先 401。
 
-### alpha 线适配清单（等 0.2.3 转 `next` 时执行，现在不动）
+### alpha 线适配落地（2026-12-09，分支 `feat/dsh-0.2.3-adapt`，未合入 main）
+
+提前适配已在该分支完成并双版本实机验证，等 0.2.3 进 `next`/`latest` 时只需 bump 依赖 + 合入 + 打 tag。实际改动与验证记录见本节末尾「落地结果」；下列清单保留为审计对照。
+
+#### 原清单（审计对照）
 
 1. 注册的所有路由按语义补 `auth`：公开路由（`/login`、`/oauth/callback`、`/api/auth/*`）写 `'anonymous'`；受保护路由保持默认 `'required'`（我们的 `protect` 仍在其前，双层语义不变）。
 2. `serveResource` 守卫扩成 6 参透传，或改用上游新的 `webserver/request` waterfall 做守卫（后者是官方扩展点，但要重新确认「resource 层无 socket」这一红线 12 的前提是否仍成立）。
 3. `webserver/authorize` 若我们要参与决策，注意它是 **bail** 事件、connection 已是权威实现（`isTrustedRequest` → `authentication.authenticate`），重复接管会与原生 cookie 闸门打架。
 4. 补签镜像（`browser-auth.ts`）在新位置 `packages/host/authentication-token/src/browser-auth.ts` 复核：cookie 协议常量与 secret 存储 key 未变（`connection/request` waterfall 仍在 connection 侧，本插件双层闸门第 2 层继续有效）。
 5. `/` 的所有权转移（见上）要纳入 `matchesNamedRoute` 的判断：它现在是 named route 而非 fallback，守卫分支会走「named resource 路由」路径。
+
+#### 落地结果（2026-12-09）
+
+清单前四条已落地，第五条经实测**不需要改**（原因见下）：
+
+1. ✅ 公开路由补 `auth: 'anonymous'`：新增注册期辅助函数 `publicAuth`，`/login` 与全部 `/api/auth/*` 经它注册。0.2.2 上该字段是惰性属性，行为零变化。
+2. ✅ 参数透传：`serveResource` 守卫、`protect`、`wrapFallback`、`wrapUpgradeHandler` 全部改为原样转发尾随参数（`...rest`），不再固定元数。**实测这是三个独立故障的共同根因**：丢 `signal` → `writeResponse` 读 `signal.aborted` 抛错 → 200 空 body；丢 resource/handler 的 `peer` → `frontend-static` 的 `renderIndex` 拿不到 `PeerScope`；丢 upgrade 的 `peer` → `api-gateway` 的 `bindPeer(websocket, undefined)` 抛错 → `close(1001)` → 前端「重连中」死循环。**最后一条是真机才发现、单测与 HTTP 探针都看不到的**：HTTP 接口全部 200，只有 SPA 的连接状态卡住。
+3. ⏸ 未接管 `webserver/authorize`（保持 connection 为唯一权威，避免与原生 cookie 闸门打架）。
+4. ⏸ 补签镜像仍指向 0.2.2 行的 `browser-auth.ts` 位置；0.2.3 的新位置待 bump 时复核（cookie 协议常量与 `connection/request` waterfall 均未变，第 2 层闸门继续有效）。
+5. ❎ **不需要改**：`/` 在 0.2.3 变成 `remote-connection` 的 named route（`auth: 'anonymous'`），但上游是**先按该策略准入、再到达我们的分发点**，所以 `matchesNamedRoute('/')` 为真、`isPublicRoute('/')` 为假、请求照常落入 `protect`——登录墙语义在两条线上完全一致，未认证访客看到的仍是**我们的**登录页而非上游的配对页。
+
+**验证（同一份产物，两个 CLI 版本）**：
+
+- 0.2.2-rc.5：匿名 index 302 `/login`、favicon 200 3634 B、RPC 401、`/plugins/*` 401、注册/登录 200、authed SPA **200 44703 B**、回环补签 150 B→44703 B、登出后 302——与适配前基线逐字节一致。
+- 0.2.3-alpha.4：登录页 **200 30013 B**（适配前 401）、`/api/auth/status` 200、匿名 index 302、favicon 200 3634 B、注册/登录/改密可用、authed SPA **200 51682 B**、回环补签 150 B→51682 B、`/api/rpc` 与 `/plugins/*` 401、**真实浏览器**登录后 WebSocket 连接正常（不再「重连中」）。
+- 测试：**238/238**（新增 2 例钉住「尾随参数透传」与「公开路由声明 anonymous」）。
