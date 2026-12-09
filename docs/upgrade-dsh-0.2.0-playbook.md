@@ -364,3 +364,77 @@
 - `--host 0.0.0.0`（3299）：匿名 LAN index → 302 `/login`；匿名 `/favicon.svg` → **200**；匿名 POST `/api/rpc` → 401；匿名 `/plugins/whatever` → **401**；注册 → 双 cookie；authed `GET /` → **200 43621 B**（含 `__DSH_BOOT__` 与本插件 `client.js`）；authed bundle → 200 / 匿名同 URL → 401；回环 `GET /` → 200 补签跳板（150 B），第二次 → 200 SPA；登出 → 200 且随后 index 302。
 - `--host ::`（3298）：v4/v6 回环 200、LAN index 302 `/login`、LAN RPC 401、LAN favicon 200。
 - **0.2.1-rc.5 回归**（`/tmp/dsh-021-e2e`，同一份 0.2.2 构建产物 link 进 0.2.1 实例）：匿名 index 302、favicon 200、RPC 401、注册成功、authed index 200 41490 B、回环补签 200 后 200 SPA、匿名 `/plugins/*` 401——handler 路径零回归。
+
+---
+
+## 基线复核（2026-11-29，0.2.2-rc.5）
+
+`next`/`latest` 均指向 **0.2.2-rc.5**（`alpha` = 0.2.3-alpha.3）。rc.1 → rc.5 **三层验证全绿、源码零改动**。
+
+### 静态 diff（`dsh-v0.2.2-rc.1` → `dsh-v0.2.2-rc.5`）
+
+- 9 个镜像/耦合对象**逐字未变**：`browser-auth.ts`/`api-request-trust.ts`/`rpc-host.ts`/`connection/src/index.ts`/`webserver/src/index.ts`/`index-inject.ts`/`web-app/src/startup.ts`/`public-url.ts`/`modules/src/index.ts`；`connection`/`web-startup` 行形状不变。
+- web-app `cordis.patch.yml` 的改动全部是无关 client 行（account-notifications / mcp-manager / office-kit / workspace-dependencies / skill-office / ui-agent-team）。
+- `ui-settings` 仅 `openSettings(sectionId?: string)` 加可选参数（向后兼容）；`tsdown.client.ts` 预设加 `minify: { compress: false, mangle: false }` 与 `postBanner`（只影响官方预设构建，本插件自带 tsdown.config 不受影响）；`modules/src/client/entries.ts` 行创建失败改为记录日志、不再中止启动。
+
+### 构建探针（临时 `npm install --no-save` 切 rc.5）
+
+typecheck 0 错 / **236/236** / `npm run build` 后 `lib/` 与入库产物逐字节一致（`lib/client.js` sha256 `4d0fa772…`）。
+
+### 隔离实例实机（`/tmp/dsh-025-e2e` = 0.2.2-rc.5，`DSH_HOME=/tmp/dsh-025-home`）
+
+- `--dump-config`：`web-startup` disabled、connection 四注入 `[webServer, webStartup, webAuth]` + `trustedHosts` 表达式、本插件三行齐全。
+- `--host 0.0.0.0`（3399）：匿名 LAN index → 302 `/login`；匿名 `/favicon.svg` → 200；匿名 POST `/api/rpc` → 401；匿名 `/plugins/whatever` → 401；注册 → 双 cookie；authed `GET /` → **200 44703 B**（含 `__DSH_BOOT__`，bundle 批含本插件 `client.js`）；modules bundle authed → 200 / 匿名 → 401；仅 `dsh_sid` 请求 bundle → 401（上游原生 cookie 闸门，双层设计预期）；回环补签 150 B 跳板 → 44703 B SPA；登出双清、随后 index 302。
+- `--host ::`（3398）：v4/v6 回环 200、LAN index 302 `/login`、LAN RPC 401、LAN favicon 200。
+- **真实浏览器**（agent-browser/chromium，LAN 地址）：登录 → SPA → Settings → 「认证」页六块齐全（账号/退出登录、修改用户名、修改密码、本机登录校验、登录拼图验证、会话有效期 14 天），截图 `/tmp/dsh-025-auth-settings.png`。
+
+### 依赖与结论
+
+- lock 仍解析 rc.1；依赖声明 `^0.2.2-rc.1`（caret 覆盖 rc.5），**无需 bump**；如需 dev 环境对齐 `next` 可 `npm update`。
+- **前瞻（alpha 线，2026-11-29 观察，不阻塞）**：`0.2.3-alpha.3` 删除 `connection/src/browser-auth.ts`，原生 Token 认证搬到 `packages/host/authentication-token/src/browser-auth.ts`（cookie 协议常量原样保留：`dsh-auth-` 前缀、payload v1/v2、secret v1、`CONNECT_PATH='/connect'`），`connection` 新增 `ConnectionAuthentication` 注册表；webserver 新增**路由级 `auth` 策略（默认 `required`）**、`webserver/authorize` bail 事件、`webserver/request`/`webserver/upgrade` waterfall，handler/resource 开始接收 `peer`。0.2.3 进 `next` 前需重新适配：公开路由（`/login`、`/api/auth/*`）与 fallback 要显式声明匿名，注册包装/`serveResource` 守卫与 webserver 内建 auth 的语义要重新对齐，补签镜像对照新位置复核。
+
+---
+
+## 复核（2026-12-09，0.2.2-rc.5 复核 + 0.2.3-alpha.4 前瞻实机）
+
+`next`/`latest` 仍 = **0.2.2-rc.5**（2026-11-18 发布，四周未动），`alpha` = **0.2.3-alpha.4**（12-05）。**发布触发时机未命中**（alpha 线尚未转 `next`/`latest`），故当日动作只有三项：合并 Renovate 三连、复核 rc.5、给 alpha 线做破坏性实机取证。**不打 tag、不发版。**
+
+### 合并的 PR（Renovate，2026-12-09）
+
+`#56`（`@types/node` 26.6.11）、`#55`（vitest 5.1.2）、`#57`（tsdown 0.23.9）。三个都是**纯 lockfile** 变更（`package.json` 范围不变），逐个分支 `npm ci` 验证、合入后再在 main 上复验：typecheck 0 错 / **236/236** / `npm run build` 只改 `lib/client.js.map`（tsdown 0.23.9 的 mappings 变化，`lib/client.js` sha256 `4d0fa772…` 逐字节不变），按 `e0412d2` 先例重建入库。
+
+### rc.5 复核（`/tmp/dsh-next-probe` = 0.2.2-rc.5 CLI，端口 3410/3412）
+
+- 静态：9 个镜像/耦合对象对 rc.1 仍逐字未变（与 11-29 结论一致，当天重跑 `git show` 比对）。
+- 构建探针（`npm update` 切 rc.5 后）：`0.2.2-rc.5` / typecheck 0 错 / **236/236** / build 后 `lib/` 仅 `client.js.map` 差（tsdown 影响，与 dsh 无关）。
+- 实机全绿：匿名 LAN index 302 `/login`、匿名 favicon 200（3634 B）、匿名 POST `/api/rpc` 401、匿名 `/plugins/*` 401；注册 → 双 cookie（`dsh-auth-*` + `dsh_sid`）；authed SPA **200 44703 B**（含 `__DSH_BOOT__` 与本插件 `client.js`）；bundle authed 200 / 匿名 401；回环补签 **200 150 B 跳板 → 200 44703 B SPA**；登出 200 后 index 302；错误口令 401、正确登录 200。`--host ::`（3412）：v4/v6 回环均 303 补签、LAN index 302、favicon 200、RPC 401。
+- 结论：**rc.5 上插件零适配需求**，v0.1.15 产物即可用。
+
+### 0.2.3-alpha.4 前瞻实机（`/tmp/dsh-alpha-probe` = 0.2.3-alpha.4 CLI，`DSH_HOME=/tmp/dsh-a4-home`，端口 3411）
+
+**插件激活但整体不可用**：登录页打不开，任何客户端都无法完成认证。两个独立根因，都能在源码里对上：
+
+1. **路由级 `auth` 默认 `required`**（`webserver` `handle()` 先 `authorize(req, responder.auth)` 再派发；`responder.auth` 为 `undefined` 时默认策略是 `required`）。我们所有路由（`/login`、`/api/auth/*`）注册时**不写 `auth` 字段**，于是上游在进入我们 handler 之前就以 `401 unauthorized` 拒绝——响应体是上游的 `12 B "unauthorized"`、`Cache-Control: no-store`，不是我们的 JSON。
+2. **`serveResource` 签名扩为 6 参**（`req, res, target, resource, signal, peer`）。我们的分发点守卫是 4 参包装，调用时丢掉 `signal`/`peer`：`signal` 为 `undefined` 后 `writeResponse` 里 `signal.aborted` 抛 TypeError → 顶层兜底 `res.destroy()`（`res.headersSent` 已 true），于是**状态 200、body 0 字节、curl 退出码 18**。`peer` 缺失还让上游 `frontend-static` 的 `renderIndex(html, pagePeer)` 拿不到 `PeerScope`。
+
+实机矩阵（LAN `192.168.5.216:3411`）：
+
+| 请求 | 结果 | 来源 |
+|---|---|---|
+| 匿名 `/` + `accept: text/html` | 302 `/login` | 我们的 `protect`（守卫在分发点仍生效） |
+| 匿名 `/`（无 accept） | 401 `{"error":"unauthorized"}` 24 B | 我们的 `protect` |
+| 匿名 `/login`、`/api/auth/status`、`/api/auth/register`、`/index.html` | **401 `unauthorized` 12 B** | **上游 authorize 拦在 handler 之前（根因 1）** |
+| 匿名 `/favicon.svg` | **200 但 0 字节、curl rc=18** | 根因 2（`signal === undefined`） |
+| 回环 `/` hop1 | 200 + 150 B 补签跳板 + `Set-Cookie` | 我们的补签（正常） |
+| 回环 `/` hop2（带 minted cookie） | **200 但 0 字节** | 根因 2 |
+| 上游 stock alpha.4（`/tmp/dsh-a4-stock2`，端口 3414） | `?token=` → 303 → **200 48163 B SPA** | 上游自身正常 ⇒ 失败由适配缺口造成，非上游 bug |
+
+另有一处结构性变化要注意：`0.2.3-alpha.4` 里 `dsh-client-remote-connection` 把 **`/` 本身注册成 `{ kind: 'exact', path: '/', auth: 'anonymous', resource }`**（配对/二维码登录的落地页，`readRoot`），不再是 0.2.2 行的「fallback 独占 `/`」。我们的回环补签与 `/` 守卫挂在 `serveResource` 分发点，因此仍能拦到；但**适配时必须显式给它 `auth: 'anonymous'` 并让它自己处理未认证者**，否则上游先 401。
+
+### alpha 线适配清单（等 0.2.3 转 `next` 时执行，现在不动）
+
+1. 注册的所有路由按语义补 `auth`：公开路由（`/login`、`/oauth/callback`、`/api/auth/*`）写 `'anonymous'`；受保护路由保持默认 `'required'`（我们的 `protect` 仍在其前，双层语义不变）。
+2. `serveResource` 守卫扩成 6 参透传，或改用上游新的 `webserver/request` waterfall 做守卫（后者是官方扩展点，但要重新确认「resource 层无 socket」这一红线 12 的前提是否仍成立）。
+3. `webserver/authorize` 若我们要参与决策，注意它是 **bail** 事件、connection 已是权威实现（`isTrustedRequest` → `authentication.authenticate`），重复接管会与原生 cookie 闸门打架。
+4. 补签镜像（`browser-auth.ts`）在新位置 `packages/host/authentication-token/src/browser-auth.ts` 复核：cookie 协议常量与 secret 存储 key 未变（`connection/request` waterfall 仍在 connection 侧，本插件双层闸门第 2 层继续有效）。
+5. `/` 的所有权转移（见上）要纳入 `matchesNamedRoute` 的判断：它现在是 named route 而非 fallback，守卫分支会走「named resource 路由」路径。
