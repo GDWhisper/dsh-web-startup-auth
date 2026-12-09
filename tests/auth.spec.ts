@@ -1160,6 +1160,8 @@ describe('resource-form routes and fallback (dsh 0.2.2+)', () => {
     preFallback?: { resource: ResourceFn }
     credentials?: unknown
     dispatcher?: boolean
+    /** Records the trailing arguments the plugin's guard forwarded. */
+    dispatcherArgs?: unknown[][]
   } = {}) {
     const routes: Array<WebRoute | ResourceRoute> = []
     const webServer: Record<string, unknown> = {
@@ -1191,7 +1193,11 @@ describe('resource-form routes and fallback (dsh 0.2.2+)', () => {
         res: ServerResponse,
         target: URL,
         resource: ResourceFn,
+        ...extra: unknown[]
       ) => {
+        // Recorded so a test can prove the plugin's guard forwards whatever
+        // the real dispatcher appended (0.2.3's `signal` and `peer`).
+        opts.dispatcherArgs?.push(extra)
         const headers = new Headers()
         for (const [name, value] of Object.entries(req.headers)) {
           for (const item of Array.isArray(value) ? value : [value]) {
@@ -1375,26 +1381,20 @@ describe('resource-form routes and fallback (dsh 0.2.2+)', () => {
    * hangs. Verified live on 0.2.3-alpha.4 before this test existed.
    */
   it('forwards the extra dispatch arguments the 0.2.3 dispatcher appends', async () => {
-    const seen: unknown[][] = []
-    // Signature mirrors 0.2.3: four positional arguments plus signal and peer.
-    const dispatcher = async (
-      _req: IncomingMessage,
-      _res: ServerResponse,
-      _target: URL,
-      resource: ResourceFn,
-      ...extra: unknown[]
-    ): Promise<void> => {
-      seen.push(extra)
-      await resource(new Request('http://placeholder/favicon.svg'))
-    }
+    registerCredentials('admin', 'secret1')
+    const forwarded: unknown[][] = []
     const { webServer } = fakeResourceWebAuthContext({
       preFallback: { resource: async () => html('favicon') },
+      dispatcherArgs: forwarded,
     })
-    // Swap in the 0.2.3-shaped dispatcher AFTER activation: the fixture's own
-    // dispatcher is what `apply` requires to be interceptable, and leaving it
-    // out entirely would (correctly) trip the fail-closed guard instead.
-    webServer.serveResource = dispatcher
 
+    // Call the dispatcher the fixture installed and the plugin WRAPPED. An
+    // authenticated remote caller passes `protect`, so the guard's own
+    // forwarding is what hands these args to the underlying dispatcher —
+    // replacing the dispatcher here (as an earlier version of this test did)
+    // would discard the wrapper and assert nothing.
+    const authority = new URL('http://dsh.example.com:3080').host
+    const name = `dsh-auth-${createHash('sha256').update(authority).digest('base64url')}`
     const signal = new AbortController().signal
     const peer = { marker: 'peer' }
     const res = jsonResponseCapture()
@@ -1402,7 +1402,12 @@ describe('resource-form routes and fallback (dsh 0.2.2+)', () => {
       req: IncomingMessage, res: ServerResponse, target: URL, resource: ResourceFn,
       signal: AbortSignal, peer: unknown,
     ) => Promise<void>)(
-      httpRequest({ url: '/favicon.svg', host: 'dsh.example.com', ip: '192.0.2.95' }),
+      httpRequest({
+        url: '/favicon.svg',
+        host: 'dsh.example.com',
+        ip: '192.0.2.95',
+        cookie: `${sessionCookie('admin')}; ${name}=v1.x.y`,
+      }),
       res.res,
       new URL('http://placeholder/favicon.svg'),
       async () => html('favicon'),
@@ -1410,9 +1415,9 @@ describe('resource-form routes and fallback (dsh 0.2.2+)', () => {
       peer,
     )
 
-    expect(seen).toHaveLength(1)
-    expect(seen[0]?.[0]).toBe(signal)
-    expect(seen[0]?.[1]).toBe(peer)
+    expect(forwarded).toHaveLength(1)
+    expect(forwarded[0]?.[0]).toBe(signal)
+    expect(forwarded[0]?.[1]).toBe(peer)
   })
 
   /**
