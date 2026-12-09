@@ -1365,6 +1365,73 @@ describe('resource-form routes and fallback (dsh 0.2.2+)', () => {
       webServer.register({ kind: 'exact', path: '/x', resource }),
     ).toThrow(/not interceptable/)
   })
+
+  /**
+   * dsh 0.2.3 appends `signal` and `peer` to the resource dispatcher. The
+   * guard must forward them rather than re-invoke the original with four
+   * arguments: `writeResponse` reads `signal.aborted` first, so a dropped
+   * signal throws and the server destroys the socket after the status line is
+   * already out — the browser sees `200` with an empty body and every page
+   * hangs. Verified live on 0.2.3-alpha.4 before this test existed.
+   */
+  it('forwards the extra dispatch arguments the 0.2.3 dispatcher appends', async () => {
+    const seen: unknown[][] = []
+    // Signature mirrors 0.2.3: four positional arguments plus signal and peer.
+    const dispatcher = async (
+      _req: IncomingMessage,
+      _res: ServerResponse,
+      _target: URL,
+      resource: ResourceFn,
+      ...extra: unknown[]
+    ): Promise<void> => {
+      seen.push(extra)
+      await resource(new Request('http://placeholder/favicon.svg'))
+    }
+    const { webServer } = fakeResourceWebAuthContext({
+      preFallback: { resource: async () => html('favicon') },
+    })
+    // Swap in the 0.2.3-shaped dispatcher AFTER activation: the fixture's own
+    // dispatcher is what `apply` requires to be interceptable, and leaving it
+    // out entirely would (correctly) trip the fail-closed guard instead.
+    webServer.serveResource = dispatcher
+
+    const signal = new AbortController().signal
+    const peer = { marker: 'peer' }
+    const res = jsonResponseCapture()
+    await (webServer.serveResource as (
+      req: IncomingMessage, res: ServerResponse, target: URL, resource: ResourceFn,
+      signal: AbortSignal, peer: unknown,
+    ) => Promise<void>)(
+      httpRequest({ url: '/favicon.svg', host: 'dsh.example.com', ip: '192.0.2.95' }),
+      res.res,
+      new URL('http://placeholder/favicon.svg'),
+      async () => html('favicon'),
+      signal,
+      peer,
+    )
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0]?.[0]).toBe(signal)
+    expect(seen[0]?.[1]).toBe(peer)
+  })
+
+  /**
+   * 0.2.3 resolves a route's admission policy BEFORE dispatch and defaults an
+   * omitted `auth` to `required`. A public route (the login page, our auth
+   * API) that does not declare `anonymous` is therefore refused upstream with
+   * a bare 401 and the handler never runs — the login page itself becomes
+   * unreachable and no one can ever authenticate. The extra property is inert
+   * on the 0.2.2 line, which is what keeps one build valid on both.
+   */
+  it('declares public routes anonymous for the 0.2.3 admission policy', () => {
+    registerCredentials('admin', 'secret1')
+    const { routes } = fakeWebAuthContext('0.0.0.0')
+    const byPath = new Map(routes.map((route) => [route.path, route as WebRoute & { auth?: string }]))
+    expect(byPath.get('/login')?.auth).toBe('anonymous')
+    for (const path of ['/api/auth/status', '/api/auth/login', '/api/auth/register']) {
+      expect(byPath.get(path)?.auth).toBe('anonymous')
+    }
+  })
 })
 
 // ── GET /api/auth/status: the front end redirects on its verdict ─────────────

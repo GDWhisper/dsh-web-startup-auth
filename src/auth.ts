@@ -780,15 +780,48 @@ export function apply(ctx: Context, _config: Config): void {
   // followed the umask) to owner-only access before serving any traffic.
   hardenCredentialFilePermissions()
 
+  /**
+   * Routes that must stay anonymous: the login page, our own auth API, and
+   * upstream's DeepSeek-account OAuth callback.
+   *
+   * The callback is registered by `@deepseek-ai/dsh-deepseek-account-platform`
+   * (base bundle) for the duration of one sign-in attempt, at
+   * `${origin}/oauth/callback`. It arrives as a cross-site top-level
+   * navigation from the provider: our `dsh_sid` is `SameSite=Lax` so it
+   * survives that hop, but a browser that never held the session (link opened
+   * elsewhere, cookies cleared, a different container) would be redirected to
+   * `/login` and the authorization code lost with it. The route is bound to a
+   * single-use `state` + PKCE verifier held in memory and exists only while an
+   * attempt is in flight, so leaving it anonymous adds no reachable surface.
+   */
+  const isPublicRoute = (path: string): boolean =>
+    path === '/login' || path === '/oauth/callback' || path.startsWith('/api/auth/')
+
+  /**
+   * Registration-time mirror of `isPublicRoute` for dsh 0.2.3+.
+   *
+   * That line resolves a per-route admission policy before dispatch, defaulting
+   * an omitted `auth` to `'required'`, and refuses a request WITHOUT a live
+   * Peer before the route (ours included) ever runs. A public route that only
+   * our wrapper keeps open would therefore be refused upstream first — the
+   * login page itself answers 401 and nobody can ever authenticate.
+   *
+   * The row is typed off `WebRoute` alone on the 0.2.2 line this plugin builds
+   * against, where the field is simply absent; upstream ignores the extra
+   * property there, so one object serves both eras.
+   */
+  const publicAuth = <T extends object>(route: T): T =>
+    isPublicRoute((route as { path: string }).path) ? { ...route, auth: 'anonymous' as const } : route
+
   // ── 1. Register the login page route ──────────────────────────────────────
-  ctx.effect(() => webServer.register({
+  ctx.effect(() => webServer.register(publicAuth({
     kind: 'exact',
     path: '/login',
     handler: (req, res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       res.end(LOGIN_PAGE_HTML)
     },
-  }), 'web-auth: /login route')
+  })), 'web-auth: /login route')
 
   // ── 2. Register auth API endpoints ────────────────────────────────────────
   const authEndpoints: WebRoute[] = [
@@ -1293,7 +1326,7 @@ export function apply(ctx: Context, _config: Config): void {
   ]
 
   for (const route of authEndpoints) {
-    ctx.effect(() => webServer.register(route), `web-auth: ${route.path} route`)
+    ctx.effect(() => webServer.register(publicAuth(route)), `web-auth: ${route.path} route`)
   }
 
   // ── 3. Inject a redirect check into the SPA index ─────────────────────────
@@ -1402,25 +1435,15 @@ export function apply(ctx: Context, _config: Config): void {
   const wrappedUpgrades = new WeakSet<WebUpgradeRoute>()
   const wrappedFallbacks = new WeakSet<WebRoute['handler']>()
   /**
-   * Routes that must stay anonymous: the login page, our own auth API, and
-   * upstream's DeepSeek-account OAuth callback.
+   * Wrap a protected request handler with the session check + minting hop.
    *
-   * The callback is registered by `@deepseek-ai/dsh-deepseek-account-platform`
-   * (base bundle) for the duration of one sign-in attempt, at
-   * `${origin}/oauth/callback`. It arrives as a cross-site top-level
-   * navigation from the provider: our `dsh_sid` is `SameSite=Lax` so it
-   * survives that hop, but a browser that never held the session (link opened
-   * elsewhere, cookies cleared, a different container) would be redirected to
-   * `/login` and the authorization code lost with it. The route is bound to a
-   * single-use `state` + PKCE verifier held in memory and exists only while an
-   * attempt is in flight, so leaving it anonymous adds no reachable surface.
+   * Trailing dispatch arguments are forwarded verbatim rather than pinned
+   * away. Dropping them is not cosmetic: the shared-API bridge answers
+   * `peer === undefined` by returning without touching the response, so `/api`
+   * would hang instead of 401-ing on the 0.2.3 line.
    */
-  const isPublicRoute = (path: string): boolean =>
-    path === '/login' || path === '/oauth/callback' || path.startsWith('/api/auth/')
-
-  /** Wrap a protected request handler with the session check + minting hop. */
-  const protect = (handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>) =>
-    async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  const protect = (handler: (req: IncomingMessage, res: ServerResponse, ...rest: unknown[]) => void | Promise<void>) =>
+    async (req: IncomingMessage, res: ServerResponse, ...rest: unknown[]): Promise<void> => {
       if (!isAuthorized(req)) {
         // Send page navigations to the login page; upstream's own
         // unauthenticated index answer is a bare-text 401.
@@ -1462,7 +1485,7 @@ export function apply(ctx: Context, _config: Config): void {
           return
         }
       }
-      await handler(req, res)
+      await handler(req, res, ...rest)
     }
 
   /**
@@ -1477,20 +1500,20 @@ export function apply(ctx: Context, _config: Config): void {
     if (wrappedFallbacks.has(handler)) return handler
     wrappedFallbacks.add(handler)
     const guarded = protect(handler)
-    return async (req, res) => {
+    return async (req, res, ...rest) => {
       let pathname: string
       try {
         pathname = new URL(req.url ?? '/', 'http://x').pathname
       } catch {
-        await guarded(req, res)
+        await guarded(req, res, ...rest)
         return
       }
       if ((req.method === 'GET' || req.method === 'HEAD') &&
           pathname !== '/' && pathname !== '/index.html') {
-        await handler(req, res)
+        await (handler as (...args: unknown[]) => void | Promise<void>)(req, res, ...rest)
         return
       }
-      await guarded(req, res)
+      await guarded(req, res, ...rest)
     }
   }
 
@@ -1504,7 +1527,7 @@ export function apply(ctx: Context, _config: Config): void {
     if (wrappedUpgrades.has(route) || isPublicRoute(route.path)) return
     wrappedUpgrades.add(route)
     const originalHandler = route.handler
-    route.handler = (req, socket, head) => {
+    route.handler = (req, socket, head, ...rest) => {
       if (!isAuthorized(req)) {
         socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n')
         return
@@ -1512,7 +1535,10 @@ export function apply(ctx: Context, _config: Config): void {
       // Upgrade responses cannot carry a Set-Cookie mid-handshake; the
       // browser issues the WS request after the page (and its minting hop)
       // completed, so the native cookie is already in place.
-      return originalHandler(req, socket, head)
+      // Trailing `peer` (0.2.3+) is forwarded: the stream mux hands it to the
+      // API gateway, which needs it to authorize the tunnel. Dropping it left
+      // the SPA logging in and then sitting on "Reconnecting".
+      return originalHandler(req, socket, head, ...rest)
     }
   }
 
@@ -1586,17 +1612,26 @@ export function apply(ctx: Context, _config: Config): void {
   // by liveshare) never pass here: their caller already admitted the Peer.
   if (typeof tables.serveResource === 'function') {
     const originalServeResource = tables.serveResource.bind(webServer)
-    tables.serveResource = async (req, res, target, resource) => {
+    // dsh 0.2.2 passes four arguments; 0.2.3 appends `signal` and `peer`.
+    // Forward whatever the dispatcher supplied instead of pinning an arity:
+    // dropping `signal` breaks the 0.2.3 line outright, because it reaches
+    // `writeResponse`, whose first act is reading `signal.aborted` — on
+    // `undefined` that throws, and the server's last-resort handler destroys
+    // the socket after the status line is out (200, zero-byte body). `peer`
+    // matters too: `frontend-static` renders the index for that Peer.
+    tables.serveResource = async (req, res, target, resource, ...dispatch) => {
+      const forward = (): Promise<void> =>
+        (originalServeResource as (...args: unknown[]) => Promise<void>)(req, res, target, resource, ...dispatch)
       const pathname = target.pathname
       const anonymous = matchesNamedRoute(pathname)
         ? isPublicRoute(pathname)
         : (req.method === 'GET' || req.method === 'HEAD') &&
           pathname !== '/' && pathname !== '/index.html'
       if (anonymous) {
-        await originalServeResource(req, res, target, resource)
+        await forward()
         return
       }
-      await protect(() => originalServeResource(req, res, target, resource))(req, res)
+      await protect(forward)(req, res, ...dispatch)
     }
   }
 
