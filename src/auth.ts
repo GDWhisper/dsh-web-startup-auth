@@ -806,12 +806,21 @@ export function apply(ctx: Context, _config: Config): void {
    * our wrapper keeps open would therefore be refused upstream first — the
    * login page itself answers 401 and nobody can ever authenticate.
    *
-   * The row is typed off `WebRoute` alone on the 0.2.2 line this plugin builds
-   * against, where the field is simply absent; upstream ignores the extra
-   * property there, so one object serves both eras.
+   * The literal is spelled out in the return type, not just inferred: with a
+   * bare `<T extends object>(route: T): T` a typo (`'anon'`) compiles clean and
+   * silently re-arms `'required'`, locking every client out of the login page.
+   * The extra property is simply unread on the 0.2.2 line, so one object
+   * serves both eras.
    */
-  const publicAuth = <T extends object>(route: T): T =>
-    isPublicRoute((route as { path: string }).path) ? { ...route, auth: 'anonymous' as const } : route
+  const publicAuth = <T extends object>(
+    route: T,
+  ): T | (T & { auth: 'anonymous' }) => {
+    if (!isPublicRoute((route as { path: string }).path)) return route
+    // Annotated on purpose: this is what makes a typo ('anon') a type error
+    // instead of a silently re-armed 'required' policy.
+    const anonymous: T & { auth: 'anonymous' } = { ...route, auth: 'anonymous' }
+    return anonymous
+  }
 
   // ── 1. Register the login page route ──────────────────────────────────────
   ctx.effect(() => webServer.register(publicAuth({
@@ -1631,7 +1640,10 @@ export function apply(ctx: Context, _config: Config): void {
         await forward()
         return
       }
-      await protect(forward)(req, res, ...dispatch)
+      // `forward` closes over `dispatch`, so the guard only has to call it —
+      // this spread would be dead weight. `protect` still forwards whatever it
+      // is given, which is what the handler/upgrade paths rely on.
+      await protect(forward)(req, res)
     }
   }
 

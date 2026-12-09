@@ -1421,6 +1421,48 @@ describe('resource-form routes and fallback (dsh 0.2.2+)', () => {
   })
 
   /**
+   * The same forwarding on the PROTECTED branch. `/favicon.svg` above is a
+   * fallback dist asset and takes the anonymous path, so on its own it would
+   * leave `protect(forward)(req, res, ...dispatch)` unpinned — dropping the
+   * spread there would still pass every other test while `/api` hung on 0.2.3.
+   */
+  it('forwards the extra dispatch arguments through the protected branch too', async () => {
+    registerCredentials('admin', 'secret1')
+    const forwarded: unknown[][] = []
+    const { webServer } = fakeResourceWebAuthContext({
+      preResources: [{ kind: 'prefix', path: '/plugins', resource: async () => html('bundle') }],
+      dispatcherArgs: forwarded,
+    })
+
+    const authority = new URL('http://dsh.example.com:3080').host
+    const name = `dsh-auth-${createHash('sha256').update(authority).digest('base64url')}`
+    const signal = new AbortController().signal
+    const peer = { marker: 'protected-peer' }
+    const res = jsonResponseCapture()
+    await (webServer.serveResource as (
+      req: IncomingMessage, res: ServerResponse, target: URL, resource: ResourceFn,
+      signal: AbortSignal, peer: unknown,
+    ) => Promise<void>)(
+      httpRequest({
+        url: '/plugins/client.js',
+        host: 'dsh.example.com',
+        ip: '192.0.2.96',
+        cookie: `${sessionCookie('admin')}; ${name}=v1.x.y`,
+      }),
+      res.res,
+      new URL('http://placeholder/plugins/client.js'),
+      async () => html('bundle'),
+      signal,
+      peer,
+    )
+
+    expect(res.captured.statusCode).toBe(200)
+    expect(forwarded).toHaveLength(1)
+    expect(forwarded[0]?.[0]).toBe(signal)
+    expect(forwarded[0]?.[1]).toBe(peer)
+  })
+
+  /**
    * 0.2.3 resolves a route's admission policy BEFORE dispatch and defaults an
    * omitted `auth` to `required`. A public route (the login page, our auth
    * API) that does not declare `anonymous` is therefore refused upstream with
