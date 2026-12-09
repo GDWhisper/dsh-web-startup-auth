@@ -48,28 +48,57 @@
  * human message instead of letting a confusing schema error reach the user —
  * stock-host users are never affected by a failed detection.
  */
+import z from '@deepseek-ai/schemastery';
 /** Minimal structural view of a schemastery object schema. */
 interface LooseObjectSchema {
     dict?: Record<string, unknown>;
+}
+/**
+ * The schemastery module surface this file needs. Typed off the imported
+ * library (`typeof z`) so upstream signature changes surface at compile time;
+ * a split module tree can supply a *different* copy at runtime, which is
+ * exactly what the type cannot express — hence the structural re-declaration.
+ */
+type LooseLibrary = typeof z;
+/** Minimal structural view of the webserver module's main export. */
+interface LooseWebServer {
+    Config?: LooseObjectSchema;
 }
 /**
  * Replace the `host` member of a schemastery object schema with a union that
  * also accepts IPv4/IPv6 literals — including the wildcards the 0.2.1 stock
  * member rejects. All other members — and every other consumer of the schema
  * — are untouched. Idempotent per schema instance.
+ *
+ * `library` must be the schemastery instance the schema itself was built with.
+ * dsh 0.2.3 ships one schemastery line to the installation tree and another to
+ * the profile tree (`3.20.0-alpha.3` vs `3.19.0` in the probe), so a union
+ * built from the wrong instance produces a schema object the boot validation
+ * silently does not treat as its own: the widen "succeeds", the marker lands,
+ * and `--host 0.0.0.0` is still rejected at boot. Passing the co-located
+ * library is what makes the widening actually take effect.
  * @param schema - the object schema to widen, in place.
+ * @param library - schemastery module the schema was built with.
  * @returns whether the schema now accepts the extended host domain.
  */
-export declare function widenHostMember(schema: LooseObjectSchema): boolean;
+export declare function widenHostMember(schema: LooseObjectSchema, library?: LooseLibrary): boolean;
+/**
+ * Replace the candidate set for tests only. Pass an empty array (or an
+ * incapable instance) to describe a harness where nothing can widen.
+ * @param candidates - replacement set, or `undefined` to restore the real one.
+ * @internal
+ */
+export declare function __setWebServerCandidatesForTests(candidates: LooseWebServer[] | undefined): void;
 /**
  * Widen the boot-path webserver's `host` schema to accept wildcards and
  * IPv4/IPv6 literals. Safe to call repeatedly; never throws. Success is
  * remembered; a failure is not latched, so a later call (with a usable base
  * URL) can still widen.
  * @param baseUrl - the cordis context's base URL; omit in unit tests.
+ * @param installAnchor - launcher-provided installation `package.json` path.
  * @returns whether an extended `--host` value will validate at boot.
  */
-export declare function ensureIpv6BindSupport(baseUrl?: string): boolean;
+export declare function ensureIpv6BindSupport(baseUrl?: string, installAnchor?: string): boolean;
 /**
  * Whether the boot-path webserver supports the 0.2.1-line TLS listener
  * config. TLS and `--public-url` shipped in the same upstream line, so this
@@ -77,9 +106,10 @@ export declare function ensureIpv6BindSupport(baseUrl?: string): boolean;
  * accepted and silently ignored — a TLS flag under a plain-HTTP listener is
  * a security surprise, not a cosmetic one.
  * @param baseUrl - the cordis context's base URL; omit in unit tests.
+ * @param installAnchor - launcher-provided installation `package.json` path.
  * @returns whether the boot-path `Config` declares a `tls` member.
  */
-export declare function supportsTlsConfig(baseUrl?: string): boolean;
+export declare function supportsTlsConfig(baseUrl?: string, installAnchor?: string): boolean;
 /**
  * Canonical bare IPv6 literal for `value` (WHATWG IPv6 normalization —
  * lowercase, longest-run compression), or `undefined` when the value is not

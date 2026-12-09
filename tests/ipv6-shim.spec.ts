@@ -14,6 +14,7 @@ import {
   supportsTlsConfig,
   widenHostMember,
 } from '../src/ipv6-shim.ts'
+import * as shim from '../src/ipv6-shim.ts'
 
 vi.mock('node:os', () => ({
   networkInterfaces: vi.fn(() => ({
@@ -32,6 +33,21 @@ function stockLikeSchema() {
     host: z.union([z.const('127.0.0.1'), z.const('0.0.0.0')]).required(),
     port: z.natural().max(65535).required(),
     compression: z.union([z.const('none'), z.const('gzip')]).default('none'),
+  })
+}
+
+/**
+ * A schemastery object schema whose `host` member rejects the wildcards with a
+ * plain `Error` (the 0.2.1 stock shape) yet is widenable — `widenHostMember`
+ * wraps it in a union whose second arm accepts the literals.
+ */
+function widenableRejectingSchema() {
+  return z.object({
+    host: z.transform(z.string(), (value) => {
+      if (value === '0.0.0.0' || value === '::') throw new Error('wildcard refused')
+      if (!isIPv4(value) && !isIPv6(value)) throw new Error('not a literal')
+      return value
+    }).required(),
   })
 }
 
@@ -110,10 +126,14 @@ describe('widenHostMember', () => {
 describe('ensureIpv6BindSupport', () => {
   // dynamic import after `vi.resetModules()`: exercising the module-state
   // boundary (the install flag is process-wide, tests need a fresh one)
-  it('reports false when the boot-path instance cannot be resolved', async () => {
+  it('falls back to the imported instance when the profile root is unresolvable', async () => {
     vi.resetModules()
     const fresh = await import('../src/ipv6-shim.ts')
-    expect(fresh.ensureIpv6BindSupport('file:///nonexistent-profile-root/')).toBe(false)
+    // dsh 0.2.3 splits the module tree (installation vs profile) and the
+    // plugin loads through the profile, so an unusable profile root must fall
+    // back to the imported instance rather than reporting failure. Reporting
+    // false here is what made `--host 0.0.0.0` abort at boot on 0.2.3-alpha.4.
+    expect(fresh.ensureIpv6BindSupport('file:///nonexistent-profile-root/')).toBe(true)
   })
 
   // dynamic import for the same reason: a fresh install flag so the
@@ -132,6 +152,34 @@ describe('ensureIpv6BindSupport', () => {
     expect(ensureIpv6BindSupport()).toBe(true)
     expect(ensureIpv6BindSupport('file:///nonexistent-profile-root/')).toBe(true)
   })
+
+  /**
+   * dsh can split the module tree so the copy that widens first is NOT the one
+   * the `webserver` row validates against. Stopping at the first success (the
+   * natural `.some()`) left the profile copy stock and `--host 0.0.0.0` was
+   * still rejected at boot — observed live on 0.2.2-rc.5 after the installation
+   * copy had already widened successfully.
+   */
+  it('widens EVERY candidate, not just the first one that succeeds', async () => {
+    vi.resetModules()
+    const fresh = await import('../src/ipv6-shim.ts')
+    // Two candidates whose host members still REJECT the wildcard, so the
+    // fixture cannot pass merely because the stock shape was already lenient.
+    // `stockLikeSchema` is unusable here for exactly that reason.
+    const first = widenableRejectingSchema()
+    const second = widenableRejectingSchema()
+    fresh.__setWebServerCandidatesForTests([{ Config: first }, { Config: second }])
+    try {
+      expect(fresh.ensureIpv6BindSupport()).toBe(true)
+      // Both must have been widened: the copy the `webserver` row validates is
+      // not necessarily the first one, so an early break leaves it stock and
+      // `--host 0.0.0.0` still aborts at boot (live 0.2.2-rc.5 failure).
+      expect(validate(first, { host: '0.0.0.0' }).issues, 'first widened').toBeUndefined()
+      expect(validate(second, { host: '0.0.0.0' }).issues, 'second widened too').toBeUndefined()
+    } finally {
+      fresh.__setWebServerCandidatesForTests(undefined)
+    }
+  })
 })
 
 describe('supportsTlsConfig', () => {
@@ -143,19 +191,16 @@ describe('supportsTlsConfig', () => {
     expect(supportsTlsConfig()).toBe(true)
   })
 
-  it('reports false for unresolvable roots and incapable webservers', () => {
-    expect(supportsTlsConfig('file:///nonexistent-profile-root/')).toBe(false)
-    const root = mkdtempSync(join(process.env.TMPDIR ?? '/tmp', 'dsh-boot-webserver-'))
-    try {
-      const pkg = join(root, 'node_modules', '@deepseek-ai', 'dsh-host-webserver')
-      mkdirSync(pkg, { recursive: true })
-      writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-host-webserver', version: '0.0.0', main: 'index.js' }))
-      // The pre-0.2.1 Config: no `tls` member at all.
-      writeFileSync(join(pkg, 'index.js'), 'module.exports = { WebServer: { Config: { dict: { host: {} } } } }\n')
-      expect(supportsTlsConfig(pathToFileURL(`${root}/`).href)).toBe(false)
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
+  it('reports false only when NO reachable instance declares a tls member', async () => {
+    // A genuinely incapable harness: every candidate lacks `tls`. With the
+    // real tree this arm is unreachable (the installed line always declares
+    // it), so the candidate set is injected away rather than weakening the
+    // assertion.
+    vi.resetModules()
+    const fresh = await import('../src/ipv6-shim.ts')
+    fresh.__setWebServerCandidatesForTests([{ Config: { dict: { host: {} } } }])
+    expect(fresh.supportsTlsConfig()).toBe(false)
+    fresh.__setWebServerCandidatesForTests(undefined)
   })
 
   it('reports true when the boot-path webserver declares a tls member', () => {

@@ -58,16 +58,42 @@ import { WebServer } from '@deepseek-ai/dsh-host-webserver'
 /** Package whose webserver schema the boot path validates against. */
 const WEBSERVER_PACKAGE = '@deepseek-ai/dsh-host-webserver'
 
+/** Schema library whose instance must match the one that built the schema. */
+const SCHEMASTERY_PACKAGE = '@deepseek-ai/schemastery'
+
+/** A webserver instance paired with the schemastery module of its own tree. */
+interface BootCandidate {
+  webServer: LooseWebServer
+  library: LooseLibrary
+}
+
 /** Marks a `host` schema member as already widened (idempotency per schema). */
 const WIDENED = Symbol('ipv6-widened-host')
 
 /** Install outcome; `true` is sticky (success). Failures retry on the next call. */
 let ipv6Supported = false
 
+/**
+ * Test-only override of the whole candidate set. Production leaves it
+ * `undefined` and {@link bootWebServers} resolves the real instances; tests use
+ * it to describe a harness where **no** reachable instance is capable, which
+ * the real tree cannot express (the installed line always declares `tls` and
+ * accepts the extended hosts).
+ */
+let candidatesOverride: LooseWebServer[] | undefined
+
 /** Minimal structural view of a schemastery object schema. */
 interface LooseObjectSchema {
   dict?: Record<string, unknown>
 }
+
+/**
+ * The schemastery module surface this file needs. Typed off the imported
+ * library (`typeof z`) so upstream signature changes surface at compile time;
+ * a split module tree can supply a *different* copy at runtime, which is
+ * exactly what the type cannot express — hence the structural re-declaration.
+ */
+type LooseLibrary = typeof z
 
 /** Minimal structural view of the webserver module's main export. */
 interface LooseWebServer {
@@ -91,30 +117,42 @@ function isWidenedMember(value: unknown): boolean {
  * also accepts IPv4/IPv6 literals — including the wildcards the 0.2.1 stock
  * member rejects. All other members — and every other consumer of the schema
  * — are untouched. Idempotent per schema instance.
+ *
+ * `library` must be the schemastery instance the schema itself was built with.
+ * dsh 0.2.3 ships one schemastery line to the installation tree and another to
+ * the profile tree (`3.20.0-alpha.3` vs `3.19.0` in the probe), so a union
+ * built from the wrong instance produces a schema object the boot validation
+ * silently does not treat as its own: the widen "succeeds", the marker lands,
+ * and `--host 0.0.0.0` is still rejected at boot. Passing the co-located
+ * library is what makes the widening actually take effect.
  * @param schema - the object schema to widen, in place.
+ * @param library - schemastery module the schema was built with.
  * @returns whether the schema now accepts the extended host domain.
  */
-export function widenHostMember(schema: LooseObjectSchema): boolean {
+export function widenHostMember(schema: LooseObjectSchema, library: LooseLibrary = z): boolean {
   const dict = schema.dict
   const host = dict?.host
   if (isWidenedMember(host)) return true
   if (
     dict === undefined ||
     typeof host !== 'function' ||
-    typeof z.union !== 'function' ||
-    typeof z.transform !== 'function' ||
-    typeof z.ValidationError !== 'function'
+    // Runtime-required even though the type says otherwise: a split module
+    // tree can hand us a copy that lacks members the compiled types promise.
+    typeof library.union !== 'function' ||
+    typeof library.transform !== 'function' ||
+    typeof library.string !== 'function' ||
+    typeof library.ValidationError !== 'function'
   ) {
     return false
   }
   try {
-    const widened = z.union([
+    const widened = library.union([
       host as unknown as LooseSchema,
       // Loose on purpose: `isIPv6` also admits zone and mapped spellings.
       // The CLI (`normalizeBindHost`) is the value gate, and boot validation
       // only ever sees CLI-normalized values.
-      z.transform(z.string(), (value, options) => {
-        if (!isIPv4(value) && !isIPv6(value)) throw new z.ValidationError('expected an IPv4 or IPv6 literal', options)
+      library.transform(library.string(), (value, options) => {
+        if (!isIPv4(value) && !isIPv6(value)) throw new library.ValidationError('expected an IPv4 or IPv6 literal', options)
         return value
       }),
     ]) as unknown as LooseSchema
@@ -135,24 +173,100 @@ export function widenHostMember(schema: LooseObjectSchema): boolean {
 }
 
 /**
- * The webserver module instance the boot path validates configs against.
+ * The webserver module instances the boot path might validate configs against.
  *
- * A profile root URL resolves the package exactly the way the `webserver`
- * row does (the plugin loader resolves rows from the same base), so the
- * required module is the row's instance. Without a base URL the imported
- * instance is returned — the unit-test path.
+ * There are two candidate module trees, and which one boot actually uses
+ * depends on the harness line:
+ *
+ * - **0.2.0–0.2.2**: the profile root's copy. The `webserver` row resolves from
+ *   there, and that copy is itself loadable (a full dependency set).
+ * - **0.2.3+**: the *installation* (CLI) copy. `createRuntimeResolution` hands
+ *   the loader a two-scope table (installation + profile), and the profile
+ *   scope only holds the packages a bundle's own imports name — the profile's
+ *   `dsh-host-webserver` copy cannot even be `require`d there (its
+ *   `@deepseek-ai/cordis` peer is not installed in the profile), so it raises
+ *   ERR_MODULE_NOT_FOUND. Verified live on 0.2.3-alpha.4: the wildcard
+ *   rejection stack frame pointed at the CLI copy while the profile copy was
+ *   unloadable.
+ *
+ * Widening only the profile copy therefore does nothing on 0.2.3 (observed:
+ * `--host 0.0.0.0` still aborted at boot). The fix is to resolve from **both
+ * bases**, keep only copies that actually load, and widen every one of them —
+ * the set of loadable copies is exactly the set boot can be validating
+ * against.
  * @param baseUrl - the cordis context's base URL (profile root at boot).
+ * @returns the loadable instances found.
  */
-function bootWebServer(baseUrl: string | undefined): LooseWebServer | undefined {
-  if (baseUrl === undefined) return WebServer
-  try {
-    const require = createRequire(new URL('node_modules/.host-schema.cjs', baseUrl))
+function bootWebServers(baseUrl: string | undefined, installAnchor?: string): BootCandidate[] {
+  if (candidatesOverride !== undefined) return candidatesOverride.map((webServer) => ({ webServer, library: z }))
+  const found: BootCandidate[] = []
+  const push = (webServer: LooseWebServer | undefined, library: LooseLibrary): void => {
+    if (webServer === undefined || found.some((entry) => entry.webServer === webServer)) return
+    found.push({ webServer, library })
+  }
+  /**
+   * Resolve the webserver (and its co-located schemastery) from one base.
+   *
+   * The library must come from the SAME tree as the schema: dsh can ship one
+   * schemastery line to the installation tree and another to the profile
+   * (observed on 0.2.3-alpha.4: `3.20.0-alpha.3` vs `3.19.0`), and a union
+   * built by the wrong copy yields a schema member the boot validation does
+   * not treat as its own — the widen reports success while `--host 0.0.0.0`
+   * is still rejected.
+   * @param require - resolver anchored at the base being probed.
+   */
+  const pushFrom = (require: NodeRequire): void => {
     const entry = require.resolve(WEBSERVER_PACKAGE)
     const loaded = require(entry) as { WebServer?: LooseWebServer }
-    return loaded?.WebServer
-  } catch {
-    return undefined
+    let library: LooseLibrary = z
+    try {
+      const zLoaded = require(require.resolve(SCHEMASTERY_PACKAGE)) as
+        LooseLibrary & { default?: LooseLibrary }
+      // An installation copy may be CJS with a `default` wrapper.
+      library = (zLoaded.default ?? zLoaded) as LooseLibrary
+    } catch {
+      // No co-located schemastery: the imported one is the best available.
+    }
+    push(loaded?.WebServer, library)
   }
+  // Which tree the `webserver` row validates against is NOT stable across
+  // lines, so probe every reachable one instead of guessing:
+  //  - 0.2.0–0.2.2 boot validates the PROFILE copy (live rc.5 failure trace
+  //    pointed inside `profiles/web/node_modules/…`),
+  //  - 0.2.3+ boot validates the INSTALLATION copy (live alpha.4 trace pointed
+  //    inside the CLI's own tree), while the profile's copies are pinned to
+  //    the profile's dependency line and can belong to the older harness.
+  // Widening all of them is what makes one artifact correct on both eras; each
+  // probe is independent so an unloadable copy cannot mask a good one.
+  if (installAnchor !== undefined) {
+    try {
+      pushFrom(createRequire(installAnchor))
+    } catch {
+      // Anchor unusable: the remaining bases still get their chance.
+    }
+  }
+  if (baseUrl !== undefined) {
+    try {
+      pushFrom(createRequire(new URL('node_modules/.host-schema.cjs', baseUrl)))
+    } catch {
+      // Profile-root copy unresolvable or unloadable.
+    }
+  }
+  // The imported instance covers every unit-test path and any era where the
+  // plugin's own resolution already lands on the boot instance.
+  push(WebServer, z)
+  return found
+}
+
+/**
+ * Replace the candidate set for tests only. Pass an empty array (or an
+ * incapable instance) to describe a harness where nothing can widen.
+ * @param candidates - replacement set, or `undefined` to restore the real one.
+ * @internal
+ */
+export function __setWebServerCandidatesForTests(candidates: LooseWebServer[] | undefined): void {
+  candidatesOverride = candidates
+  ipv6Supported = false
 }
 
 /**
@@ -161,12 +275,19 @@ function bootWebServer(baseUrl: string | undefined): LooseWebServer | undefined 
  * remembered; a failure is not latched, so a later call (with a usable base
  * URL) can still widen.
  * @param baseUrl - the cordis context's base URL; omit in unit tests.
+ * @param installAnchor - launcher-provided installation `package.json` path.
  * @returns whether an extended `--host` value will validate at boot.
  */
-export function ensureIpv6BindSupport(baseUrl?: string): boolean {
+export function ensureIpv6BindSupport(baseUrl?: string, installAnchor?: string): boolean {
   if (ipv6Supported) return true
-  const target = bootWebServer(baseUrl)
-  const widened = target?.Config !== undefined ? widenHostMember(target.Config) : false
+  // Every candidate is attempted: `.some()` would short-circuit after the
+  // first success, and on a split module tree the copy that widens first is
+  // often NOT the one boot validates (live rc.5: the installation copy
+  // widened, the profile copy — the one the row validates — stayed stock).
+  let widened = false
+  for (const { webServer, library } of bootWebServers(baseUrl, installAnchor)) {
+    if (webServer.Config !== undefined && widenHostMember(webServer.Config, library)) widened = true
+  }
   if (widened) ipv6Supported = true
   return widened
 }
@@ -178,11 +299,17 @@ export function ensureIpv6BindSupport(baseUrl?: string): boolean {
  * accepted and silently ignored — a TLS flag under a plain-HTTP listener is
  * a security surprise, not a cosmetic one.
  * @param baseUrl - the cordis context's base URL; omit in unit tests.
+ * @param installAnchor - launcher-provided installation `package.json` path.
  * @returns whether the boot-path `Config` declares a `tls` member.
  */
-export function supportsTlsConfig(baseUrl?: string): boolean {
-  const dict = bootWebServer(baseUrl)?.Config?.dict
-  return dict !== undefined && 'tls' in dict
+export function supportsTlsConfig(baseUrl?: string, installAnchor?: string): boolean {
+  // Any instance declaring `tls` is enough: the flag only needs one listener
+  // config that accepts it, and a split instance tree (0.2.3+) makes "the"
+  // boot copy ambiguous for the same reason as the host widen above.
+  return bootWebServers(baseUrl, installAnchor).some(({ webServer }) => {
+    const dict = webServer.Config?.dict
+    return dict !== undefined && 'tls' in dict
+  })
 }
 
 /**

@@ -10,6 +10,7 @@ import {
   runAuthReset,
   type WebStartupValues,
 } from '../src/startup.ts'
+import { __setWebServerCandidatesForTests } from '../src/ipv6-shim.ts'
 import {
   registerCredentials,
   validateCredentials,
@@ -240,19 +241,26 @@ describe('remote web-startup', () => {
   })
 
   it('rejects TLS / --public-url on a harness without those capabilities', () => {
-    // The pre-0.2.1 webserver Config has no `tls` member: the probe must fail
-    // the flags loudly instead of letting the rows ignore them. The incapable
-    // shape is pinned by an explicit fixture — the installed package is itself
-    // the 0.2.1 line, so it cannot stand in for the old harness.
-    const tlsCtx = makeFakeContext(tlsIncapableBootRoot())
-    runStartup(tlsCtx, ['--host', '127.0.0.1', '--tls-cert', '/tmp/chain.pem', '--tls-key', '/tmp/key.pem'])
-    expect(tlsCtx.exitCodes).toEqual([1])
-    expect(tlsCtx.get(WEB_STARTUP_SERVICE)).toBeUndefined()
+    // A harness whose webserver Config has no `tls` member: the probe must
+    // fail the flags loudly instead of letting the rows ignore them. dsh 0.2.3
+    // splits the module tree, so the probe now inspects every reachable
+    // instance and the installed package (the 0.2.1 line) would answer true —
+    // the incapable shape is therefore injected, not inferred from the
+    // installed version.
+    __setWebServerCandidatesForTests([{ Config: { dict: { host: {} } } }])
+    try {
+      const tlsCtx = makeFakeContext()
+      runStartup(tlsCtx, ['--host', '127.0.0.1', '--tls-cert', '/tmp/chain.pem', '--tls-key', '/tmp/key.pem'])
+      expect(tlsCtx.exitCodes).toEqual([1])
+      expect(tlsCtx.get(WEB_STARTUP_SERVICE)).toBeUndefined()
 
-    const urlCtx = makeFakeContext(tlsIncapableBootRoot())
-    runStartup(urlCtx, ['--host', '127.0.0.1', '--public-url', 'https://app.example/'])
-    expect(urlCtx.exitCodes).toEqual([1])
-    expect(urlCtx.get(WEB_STARTUP_SERVICE)).toBeUndefined()
+      const urlCtx = makeFakeContext()
+      runStartup(urlCtx, ['--host', '127.0.0.1', '--public-url', 'https://app.example/'])
+      expect(urlCtx.exitCodes).toEqual([1])
+      expect(urlCtx.get(WEB_STARTUP_SERVICE)).toBeUndefined()
+    } finally {
+      __setWebServerCandidatesForTests(undefined)
+    }
   })
 
   it('rejects a malformed --public-url before the capability gate', () => {

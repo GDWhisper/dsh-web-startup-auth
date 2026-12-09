@@ -263,6 +263,24 @@ function ctxBaseUrl(ctx: Context): string | undefined {
 }
 
 /**
+ * Read the launcher's installation anchor — the path to the installation's
+ * `@deepseek-ai/dsh/package.json`.
+ *
+ * dsh 0.2.3+ provides `profileContext` on the boot context with an
+ * `installAnchor` field. It is the only base that reaches the module instance
+ * the `webserver` row validates against: the plugin itself loads through the
+ * profile, whose dependency copies are pinned to the profile's own versions and
+ * therefore belong to a different harness line than the running CLI.
+ * @param ctx - plugin context carrying the launcher-provided profile context.
+ * @returns the anchor path, or `undefined` on harnesses without it.
+ */
+function ctxInstallAnchor(ctx: Context): string | undefined {
+  const profile = (ctx as { profileContext?: { installAnchor?: unknown } }).profileContext
+  const anchor = profile?.installAnchor
+  return typeof anchor === 'string' ? anchor : undefined
+}
+
+/**
  * Parse and provide the Web invocation. Unlike the stock web-startup, this
  * does NOT reject the wildcard hosts; remote security is the auth plugin's
  * job. IPv6 literals and concrete IPv4 literals pass too — the stock
@@ -276,8 +294,9 @@ function ctxBaseUrl(ctx: Context): string | undefined {
  * @param ctx - plugin context carrying the command line.
  */
 export function apply(ctx: Context): void {
-  const ipv6BindSupported = ensureIpv6BindSupport(ctxBaseUrl(ctx))
-  const tlsSupported = supportsTlsConfig(ctxBaseUrl(ctx))
+  const installAnchor = ctxInstallAnchor(ctx)
+  const ipv6BindSupported = ensureIpv6BindSupport(ctxBaseUrl(ctx), installAnchor)
+  const tlsSupported = supportsTlsConfig(ctxBaseUrl(ctx), installAnchor)
   const program = webCommand()
   program.action(() => {
     const options = program.opts<WebOptions>()
