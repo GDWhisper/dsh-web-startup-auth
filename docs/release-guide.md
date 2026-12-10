@@ -129,6 +129,8 @@ gh 不可用时兜底：curl 调 REST API（`POST /repos/<owner>/<repo>/releases
 
 **provenance 不需要 `--provenance`**：npm 检测到 trusted-publishing 声明且包为公开时自动附上。
 
+**发布失败的重试路径**：`publish.yml` 同时支持 `workflow_dispatch`，可直接 `gh workflow run publish.yml --ref main`——它发布 `package.json` 里的版本，不创建 tag。这个入口是必需的：Actions 用的是**触发它那一刻 ref 上的 workflow 定义**，所以"重新打标签"并不总能救回一次失败发布（v0.1.16 就是标签指向的定义还是旧 token 版，重跑等于再失败一次）。前提是 tag 已存在且版本号与之一致；`package.json` 的 `files` 只含 `lib`/`src`/`cordis.patch.yml`，因此从 `main` 发布不会把 tag 之后的 CI/文档提交带进产物。
+
 **排查口径**：若发布仍失败，`gh run view <id> --log-failed` 看 `npm error code`——`ENEEDAUTH`/`E401` 多为 npmjs 上 trusted publisher 没配或 repo/workflow 名对不上；`E404` 且本包已存在，基本就是 trusted publisher 未配置成功。
 
 **注意 npm 的处理延迟（很容易误判成发布失败）**：`npm publish` 被接受后，npm 要几分钟才把版本写进 registry 元数据。期间 `npm view dsh-web-startup-auth@<版本>` 报 404、`dist-tags.latest` 仍指向旧版，看上去像"没发上去"。实测 v0.1.10：17:20:23 发布成功，**17:24:31** 才出现在 packument。核对时：

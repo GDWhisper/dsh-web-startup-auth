@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - 'v*'
+  # Recovery path: a failed publish previously had no retry short of deleting
+  # and re-pushing the tag. v0.1.16 hit exactly that (a dead credential), and
+  # the workflow definition at the tag predated the fix — so the tag could not
+  # simply be re-run. Dispatch publishes the version already in package.json
+  # from the chosen ref; it does not create a tag.
+  workflow_dispatch:
 
 jobs:
   publish:
