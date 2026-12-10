@@ -49,6 +49,7 @@ jobs:
       # Fail loudly on the misconfigurations that otherwise only surface as an
       # opaque E404/E422/ENEEDAUTH during `npm publish`.
       - name: Check publish prerequisites
+        id: preflight
         run: |
           set -eu
 
@@ -94,6 +95,19 @@ jobs:
 
           echo "npm $npm_version, OIDC present, tag $tag = ${GITHUB_SHA:0:7}"
 
+          # 4. A version can only be published once, so if it is already on the
+          #    registry this run has nothing to do — e.g. re-pushing a tag after
+          #    moving it onto the commit that actually produced the release.
+          #    Skipping keeps such moves quiet instead of painting a red X that
+          #    looks like a broken release.
+          name="$(node -p "require('./package.json').name")"
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            echo "$name@$version is already on the registry — skipping publish"
+          else
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - run: npm ci
         env:
           NPM_CONFIG_REGISTRY: https://registry.npmjs.org
@@ -103,5 +117,6 @@ jobs:
       # provenance 也会依据 trusted-publishing 声明自动生成（要求
       # package.json 的 repository.url 指向本仓库），无需 --provenance。
       - run: npm publish
+        if: steps.preflight.outputs.already_published == 'false'
         env:
           NPM_CONFIG_REGISTRY: https://registry.npmjs.org
