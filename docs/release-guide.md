@@ -103,6 +103,34 @@ gh 不可用时兜底：curl 调 REST API（`POST /repos/<owner>/<repo>/releases
 
 最后确认 Actions「Publish to npm」跑完且 success，npm registry 上出现新版。
 
+### 6.1 发布凭证：npm trusted publishing（OIDC，2026-12-10 起）
+
+发布**不再使用仓库密钥 `NPM_TOKEN`**，改用 npm 的 trusted publishing：workflow 声明 `permissions: id-token: write`，npm 在 `npm publish` 的瞬间用 GitHub 的短时身份换取发布凭证，凭证只在内存里存在、不落 `.npmrc`、不进仓库。
+
+改用这个机制的直接原因：v0.1.16 发布时 `NPM_TOKEN`（2026-08-18 设置）已失效，`npm publish` 报 `E404 Not Found - PUT`——这个错误**与令牌失效、权限不足、包名写错三种情况完全同形**，排查成本高，而那次发布正是为了修「用户升级 dsh 后远程接入被锁死」，卡在这里等于用户继续被挡在门外。
+
+**一次性配置（在 npmjs.com 网页完成，仓库里改不了）**：
+
+| 项目 | 值 |
+|---|---|
+| 位置 | 包页面 → Settings → Trusted publishing |
+| Provider | GitHub Actions |
+| Organization or user | `GDWhisper` |
+| Repository | `dsh-web-startup-auth` |
+| Workflow filename | `publish.yml`（**只写文件名**，不是路径） |
+| Environment | 留空（workflow 未声明 environment） |
+
+前置条件（均已满足）：仓库必须**公开**（当前 PUBLIC）；npm CLI **≥ 11.5.1**；发布账号需开启 2FA。
+
+**`publish.yml` 的两处配套设计，改 workflow 时别拆掉**：
+
+- **不写 `registry-url`**：`actions/setup-node` 带 `registry-url` 会往 `.npmrc` 写 `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}`。已经没有该密钥了，占位符会解析成空——正好把刚去掉的凭证歧义又引回来。改为用 `NPM_CONFIG_REGISTRY` 环境变量固定官方源（本地 `~/.npmrc` 指向的是国内镜像，不能靠"默认值"）。
+- **发布前跑「Check trusted publishing prerequisites」**：先断言 npm 版本 ≥ 11.5.1、且 `ACTIONS_ID_TOKEN_REQUEST_URL` 存在（即 `id-token: write` 真的生效）。把「npm 太老」和「权限没给」这两种配置错误直接打成可读的 `::error::`，而不是让它们退化成发布时的 404。
+
+**provenance 不需要 `--provenance`**：npm 检测到 trusted-publishing 声明且包为公开时自动附上。
+
+**排查口径**：若发布仍失败，`gh run view <id> --log-failed` 看 `npm error code`——`ENEEDAUTH`/`E401` 多为 npmjs 上 trusted publisher 没配或 repo/workflow 名对不上；`E404` 且本包已存在，基本就是 trusted publisher 未配置成功。
+
 **注意 npm 的处理延迟（很容易误判成发布失败）**：`npm publish` 被接受后，npm 要几分钟才把版本写进 registry 元数据。期间 `npm view dsh-web-startup-auth@<版本>` 报 404、`dist-tags.latest` 仍指向旧版，看上去像"没发上去"。实测 v0.1.10：17:20:23 发布成功，**17:24:31** 才出现在 packument。核对时：
 
 - 等几分钟再看，别在发布后几十秒就下结论——日志里 npm 的原话就是 `Your package is being processed and may take a few minutes to become available.`。
@@ -115,6 +143,7 @@ gh 不可用时兜底：curl 调 REST API（`POST /repos/<owner>/<repo>/releases
 - [ ] 工作区干净，待发提交明确
 - [ ] typecheck / test / build 全绿
 - [ ] 版本号已 bump 并提交
+- [ ] npmjs.com 上的 trusted publisher 已指向本仓库 + `publish.yml`（换仓库名/改 workflow 文件名后必须同步）
 - [ ] main 与 tag 均已推送
 - [ ] release notes：带提交编号、无实现细节、双语、参照上一版格式
 - [ ] release 已创建，Actions success

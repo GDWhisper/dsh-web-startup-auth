@@ -10,17 +10,49 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # Trusted publishing (OIDC). npm exchanges this short-lived GitHub
+      # identity for a publish credential at the moment of publishing, so the
+      # repository stores no long-lived npm token. A missing/expired secret
+      # used to surface as `E404 Not Found - PUT` — indistinguishable from a
+      # typo — and blocked a release that users needed for a lockout fix.
+      id-token: write
     steps:
       - uses: actions/checkout@v7
 
+      # The registry is pinned through the environment instead of
+      # `setup-node`'s `registry-url`, which writes
+      # `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}` into .npmrc: with
+      # no token secret that placeholder is empty, reintroducing exactly the
+      # credential ambiguity this workflow removes.
       - uses: actions/setup-node@v7
         with:
           node-version: 26
-          registry-url: https://registry.npmjs.org
+
+      # Fail loudly on the two misconfigurations that otherwise only show up as
+      # an opaque 404/E404 during `npm publish`.
+      - name: Check trusted publishing prerequisites
+        run: |
+          set -eu
+          required=11.5.1
+          current="$(npm --version)"
+          oldest="$(printf '%s\n%s\n' "$required" "$current" | sort -V | head -1)"
+          if [ "$oldest" != "$required" ]; then
+            echo "::error::npm $current cannot do trusted publishing (needs >= $required)"
+            exit 1
+          fi
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            echo "::error::OIDC endpoint unavailable — the job needs 'permissions: id-token: write'"
+            exit 1
+          fi
+          echo "npm $current with OIDC endpoint present"
 
       - run: npm ci
+        env:
+          NPM_CONFIG_REGISTRY: https://registry.npmjs.org
 
-      # prepack 会跑 typecheck + test + build，publish 前自动校验
+      # prepack 会跑 typecheck + test + build，publish 前自动校验。
+      # 凭证由 npm 通过 OIDC 在发布瞬间换取并只在内存中持有；
+      # provenance 也会依据 trusted-publishing 声明自动生成，无需 --provenance。
       - run: npm publish
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_REGISTRY: https://registry.npmjs.org
