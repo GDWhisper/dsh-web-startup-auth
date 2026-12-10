@@ -51,18 +51,82 @@ describe('package manifest version gate', () => {
  * release cycle to discover (v0.1.16 lost one). Pinned here so the metadata
  * cannot silently regress.
  */
+/**
+ * Canonicalise the GitHub repo a `repository.url` points at.
+ *
+ * npm derives the hosted repo with `hosted-git-info`, which accepts a family of
+ * spellings for the same repository. A check that only understood
+ * `git+https://….git` would reject equally valid metadata (and a future
+ * contributor "fixing" it would be told they broke the build), so every common
+ * form is folded to `https://github.com/<owner>/<repo>` here. Anything that is
+ * not a GitHub repo in a recognised form stays unmapped and fails the
+ * assertion below.
+ */
+function canonicalRepo(url: string): string | undefined {
+  const value = url.trim().replace(/#.*$/, '')
+  // [host?, owner, repo] — the host is absent for scp-like and shorthand forms.
+  const patterns: [RegExp, boolean][] = [
+    // git+https://host/owner/repo(.git)  |  https://host/owner/repo(.git)
+    [/^(?:git\+)?https?:\/\/(?:[^@/]+@)?([^/]+)\/([^/]+)\/(.+?)(?:\.git)?\/?$/i, true],
+    // git+ssh://git@host/owner/repo(.git)  |  ssh://git@host/owner/repo(.git)
+    [/^(?:git\+)?ssh:\/\/(?:[^@/]+@)?([^/]+)\/([^/]+)\/(.+?)(?:\.git)?\/?$/i, true],
+    // git@host:owner/repo(.git)
+    [/^[^@/]+@([^:/]+):([^/]+)\/(.+?)(?:\.git)?\/?$/i, true],
+    // github:owner/repo
+    [/^(?:github:)([^/]+)\/(.+?)(?:\.git)?\/?$/i, false],
+  ]
+  for (const [pattern, hasHost] of patterns) {
+    const match = pattern.exec(value)
+    if (!match) continue
+    const [host, owner, repo] = hasHost ? [match[1], match[2], match[3]] : ['github.com', match[1], match[2]]
+    if (host.toLowerCase() !== 'github.com') return undefined
+    return `https://github.com/${owner}/${repo}`
+  }
+  return undefined
+}
+
 describe('package manifest repository metadata', () => {
   const manifest = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as {
     repository?: { type?: string; url?: string }
   }
 
+  it('understands the spellings npm accepts for the same repository', () => {
+    const expected = 'https://github.com/GDWhisper/dsh-web-startup-auth'
+    for (const spelling of [
+      'git+https://github.com/GDWhisper/dsh-web-startup-auth.git',
+      'https://github.com/GDWhisper/dsh-web-startup-auth',
+      'https://github.com/GDWhisper/dsh-web-startup-auth.git',
+      'git+ssh://git@github.com/GDWhisper/dsh-web-startup-auth.git',
+      'git@github.com:GDWhisper/dsh-web-startup-auth.git',
+      'github:GDWhisper/dsh-web-startup-auth',
+      'https://github.com/GDWhisper/dsh-web-startup-auth.git#main',
+      'https://github.com/GDWhisper/dsh-web-startup-auth/',
+    ]) {
+      expect(canonicalRepo(spelling), spelling).toBe(expected)
+    }
+  })
+
   it('points repository.url at the GitHub repo that publishes this package', () => {
-    // npm normalises `git+https://….git` to `https://github.com/<owner>/<repo>`
-    // before comparing against the provenance claim; assert the canonical form
-    // so the comparison cannot drift through an unexpected spelling.
-    const url = manifest.repository?.url ?? ''
-    const canonical = url.replace(/^git\+/, '').replace(/\.git$/, '')
-    expect(canonical).toBe('https://github.com/GDWhisper/dsh-web-startup-auth')
+    // Provenance signing REFUSES the publish when this does not match the
+    // repository named in the OIDC claim (`E422 … Failed to validate
+    // repository information`). That check runs only during `npm publish`,
+    // so without this assertion the field can regress unnoticed until the
+    // next release — v0.1.16 lost a full release cycle to it.
+    expect(canonicalRepo(manifest.repository?.url ?? '')).toBe(
+      'https://github.com/GDWhisper/dsh-web-startup-auth',
+    )
     expect(manifest.repository?.type).toBe('git')
+  })
+
+  it('does not accept a repository on some other host or account', () => {
+    // The failure this guards is shipping from the wrong repo, so prove the
+    // canonicaliser cannot be satisfied by a near-miss.
+    expect(canonicalRepo('git+https://github.com/GDWhisper/other.git')).not.toBe(
+      'https://github.com/GDWhisper/dsh-web-startup-auth',
+    )
+    expect(canonicalRepo('git+https://gitlab.com/GDWhisper/dsh-web-startup-auth.git')).not.toBe(
+      'https://github.com/GDWhisper/dsh-web-startup-auth',
+    )
+    expect(canonicalRepo('')).toBeUndefined()
   })
 })

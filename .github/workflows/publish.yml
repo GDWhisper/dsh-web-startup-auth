@@ -6,10 +6,16 @@ on:
       - 'v*'
   # Recovery path: a failed publish previously had no retry short of deleting
   # and re-pushing the tag. v0.1.16 hit exactly that (a dead credential), and
-  # the workflow definition at the tag predated the fix — so the tag could not
-  # simply be re-run. Dispatch publishes the version already in package.json
-  # from the chosen ref; it does not create a tag.
+  # the workflow definition AT the tag predated the fix — so the tag could not
+  # simply be re-run. Dispatch is therefore necessary, but it is also the only
+  # way to publish without pushing a tag, so the preflight below refuses it
+  # unless the release commit actually carries the matching tag.
   workflow_dispatch:
+
+# Never let a tag push and a manual retry publish concurrently.
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -24,6 +30,12 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Tags are needed by the preflight; a shallow clone has none.
+          fetch-depth: 0
+          # The publish job needs no push access, so do not leave the job
+          # token sitting in .git/config for the rest of the run.
+          persist-credentials: false
 
       # The registry is pinned through the environment instead of
       # `setup-node`'s `registry-url`, which writes
@@ -34,23 +46,53 @@ jobs:
         with:
           node-version: 26
 
-      # Fail loudly on the two misconfigurations that otherwise only show up as
-      # an opaque 404/E404 during `npm publish`.
-      - name: Check trusted publishing prerequisites
+      # Fail loudly on the misconfigurations that otherwise only surface as an
+      # opaque E404/E422/ENEEDAUTH during `npm publish`.
+      - name: Check publish prerequisites
         run: |
           set -eu
-          required=11.5.1
-          current="$(npm --version)"
-          oldest="$(printf '%s\n%s\n' "$required" "$current" | sort -V | head -1)"
-          if [ "$oldest" != "$required" ]; then
-            echo "::error::npm $current cannot do trusted publishing (needs >= $required)"
+
+          # 1. npm must be able to do trusted publishing at all.
+          npm_version="$(npm --version)"
+          if ! node -e '
+            const need = [11, 5, 1]
+            const have = process.argv[1].split("-")[0].split(".").map(Number)
+            for (let i = 0; i < need.length; i++) {
+              const got = have[i] ?? 0
+              if (got !== need[i]) process.exit(got > need[i] ? 0 : 1)
+            }
+          ' "$npm_version"; then
+            echo "::error::npm $npm_version cannot do trusted publishing (needs >= 11.5.1)"
             exit 1
           fi
+
+          # 2. OIDC must actually be available — i.e. nobody removed
+          #    `id-token: write` from this job.
           if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
             echo "::error::OIDC endpoint unavailable — the job needs 'permissions: id-token: write'"
             exit 1
           fi
-          echo "npm $current with OIDC endpoint present"
+
+          # 3. The commit being published MUST carry tag v<version>. Without
+          #    this, a dispatch from any branch publishes content nobody can
+          #    map back to a release, and the provenance attestation points at
+          #    an untagged commit (happened once: v0.1.16 shipped from a commit
+          #    whose tag still pointed at the pre-fix tree). Moving the tag is
+          #    the correct fix, not bypassing this check.
+          version="$(node -p "require('./package.json').version")"
+          tag="v$version"
+          git fetch --tags --force --quiet || true
+          tag_sha="$(git rev-list -n 1 "refs/tags/$tag" 2>/dev/null || true)"
+          if [ -z "$tag_sha" ]; then
+            echo "::error::tag $tag is missing — the published commit must be tagged"
+            exit 1
+          fi
+          if [ "$tag_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::tag $tag points at ${tag_sha:0:7} but this run publishes ${GITHUB_SHA:0:7}; move the tag onto the release commit so the artifact is reproducible"
+            exit 1
+          fi
+
+          echo "npm $npm_version, OIDC present, tag $tag = ${GITHUB_SHA:0:7}"
 
       - run: npm ci
         env:
@@ -58,7 +100,8 @@ jobs:
 
       # prepack 会跑 typecheck + test + build，publish 前自动校验。
       # 凭证由 npm 通过 OIDC 在发布瞬间换取并只在内存中持有；
-      # provenance 也会依据 trusted-publishing 声明自动生成，无需 --provenance。
+      # provenance 也会依据 trusted-publishing 声明自动生成（要求
+      # package.json 的 repository.url 指向本仓库），无需 --provenance。
       - run: npm publish
         env:
           NPM_CONFIG_REGISTRY: https://registry.npmjs.org
