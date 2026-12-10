@@ -5,6 +5,8 @@
 [DSH（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness)远程 Web 启动 + 用户名/密码认证插件。
 
 > **版本跟进**：只跟进官方 dsh 的 `next` 通道，不跟 `alpha`。当前基线 dsh **0.2.2-rc.1**；依赖声明 `^0.2.2-rc.1`（`caret` + prerelease 不跨 0.2.2，需手动 bump）。适配审查见 `docs/upgrade-dsh-0.2.0-playbook.md`。
+>
+> **v0.1.16 起同一份产物同时兼容 dsh 0.2.2 与 0.2.3+**：0.2.3 把鉴权前移到路由级策略、并给分发点追加了参数，旧版插件在新 dsh 上会在进入登录页之前就被拒（表现为登录页 401，等于远程接入被锁死）。本版按两代语义同时适配，**升级 dsh 前后都不需要换插件版本**。如果你已经在 0.2.3 上锁死了：换装 0.1.16 即可恢复，不需要动 dsh 配置。
 
 ![登录页](docs/login-page.png)
 

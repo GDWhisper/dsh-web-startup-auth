@@ -5,6 +5,8 @@
 A [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness) plugin that enables **remote web startup with username/password authentication**.
 
 > **Version tracking**: only the official `next` channel is tracked (`alpha` is not). Current baseline: dsh **0.2.2-rc.1**; the `^0.2.2-rc.1` range is explicit — caret + prerelease does not cross into 0.2.2, so the bump is manual. Review notes: `docs/upgrade-dsh-0.2.0-playbook.md`.
+>
+> **Since v0.1.16 one artifact works on both dsh 0.2.2 and 0.2.3+**: 0.2.3 moved admission to a per-route policy resolved before dispatch and appended extra arguments to the dispatchers, so an older plugin is refused upstream before the login page ever renders (a bare 401 — remote access effectively locked out). This release adapts to both semantics at once, so **upgrading dsh no longer requires swapping the plugin version**. Already locked out on 0.2.3? Installing 0.1.16 recovers it with no dsh configuration change.
 
 ![Login page](docs/login-page.png)
 
