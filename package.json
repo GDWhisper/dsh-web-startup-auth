@@ -2,6 +2,14 @@
   "name": "dsh-web-startup-auth",
   "version": "0.1.16",
   "description": "DSH remote-aware web-startup replacement + username/password auth plugin: allows --host 0.0.0.0 when paired with the auth plugin",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GDWhisper/dsh-web-startup-auth.git"
+  },
+  "homepage": "https://github.com/GDWhisper/dsh-web-startup-auth#readme",
+  "bugs": {
+    "url": "https://github.com/GDWhisper/dsh-web-startup-auth/issues"
+  },
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",

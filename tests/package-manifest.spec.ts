@@ -40,3 +40,29 @@ describe('package manifest version gate', () => {
     expect(manifest.peerDependenciesMeta?.['@deepseek-ai/dsh']?.optional).toBe(true)
   })
 })
+
+/**
+ * Provenance signing (trusted publishing) REFUSES the publish when
+ * `repository.url` does not match the repository the OIDC claim names:
+ * `E422 … Failed to validate repository information: package.json:
+ * "repository.url" is "", expected to match "https://github.com/<owner>/<repo>"
+ * from provenance`. That check only runs at publish time — `npm pack`,
+ * typecheck and every test pass without it, so a missing field costs a full
+ * release cycle to discover (v0.1.16 lost one). Pinned here so the metadata
+ * cannot silently regress.
+ */
+describe('package manifest repository metadata', () => {
+  const manifest = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as {
+    repository?: { type?: string; url?: string }
+  }
+
+  it('points repository.url at the GitHub repo that publishes this package', () => {
+    // npm normalises `git+https://….git` to `https://github.com/<owner>/<repo>`
+    // before comparing against the provenance claim; assert the canonical form
+    // so the comparison cannot drift through an unexpected spelling.
+    const url = manifest.repository?.url ?? ''
+    const canonical = url.replace(/^git\+/, '').replace(/\.git$/, '')
+    expect(canonical).toBe('https://github.com/GDWhisper/dsh-web-startup-auth')
+    expect(manifest.repository?.type).toBe('git')
+  })
+})
