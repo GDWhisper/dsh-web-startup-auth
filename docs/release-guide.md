@@ -129,6 +129,10 @@ gh 不可用时兜底：curl 调 REST API（`POST /repos/<owner>/<repo>/releases
 
 **provenance 不需要 `--provenance`**：npm 检测到 trusted-publishing 声明且包为公开时自动附上。
 
+**发布前必须确认 `package.json` 有 `repository.url`，且指向本仓库**：provenance 会用 OIDC 声明里的仓库去比对 `repository.url`，不一致就拒绝发布——`E422 Unprocessable Entity … Failed to validate repository information: package.json: "repository.url" is "", expected to match "https://github.com/<owner>/<repo>" from provenance`。这个校验**只在 `npm publish` 那一刻执行**：`npm pack`、typecheck、全部单测都不受影响，缺字段要浪费一整个发版周期才发现（v0.1.16 中过一次）。已由 `tests/package-manifest.spec.ts`「package manifest repository metadata」钉死，删掉 `repository.url` 即失败。
+
+**「发布成功」与「registry 可见」之间有两层延迟，别当成失败**：本流程里 tarball 直链 `/-/<name>-<version>.tgz` 先返回 200，packument（`/<name>?t=…`）几分钟后才出现该版本、`dist-tags.latest` 也随之更新。以 packument 为准。
+
 **发布失败的重试路径**：`publish.yml` 同时支持 `workflow_dispatch`，可直接 `gh workflow run publish.yml --ref main`——它发布 `package.json` 里的版本，不创建 tag。这个入口是必需的：Actions 用的是**触发它那一刻 ref 上的 workflow 定义**，所以"重新打标签"并不总能救回一次失败发布（v0.1.16 就是标签指向的定义还是旧 token 版，重跑等于再失败一次）。前提是 tag 已存在且版本号与之一致；`package.json` 的 `files` 只含 `lib`/`src`/`cordis.patch.yml`，因此从 `main` 发布不会把 tag 之后的 CI/文档提交带进产物。
 
 **排查口径**：若发布仍失败，`gh run view <id> --log-failed` 看 `npm error code`——`ENEEDAUTH`/`E401` 多为 npmjs 上 trusted publisher 没配或 repo/workflow 名对不上；`E404` 且本包已存在，基本就是 trusted publisher 未配置成功。
