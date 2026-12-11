@@ -4,7 +4,7 @@ import { createHash, createHmac } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { PassThrough } from 'node:stream'
-import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
@@ -161,6 +161,7 @@ interface CapturedResponse {
   location?: string
   contentType?: string
   retryAfter?: string
+  cacheControl?: string
 }
 
 function jsonResponseCapture() {
@@ -172,6 +173,7 @@ function jsonResponseCapture() {
         if (typeof headers.location === 'string') captured.location = headers.location
         if (typeof headers['content-type'] === 'string') captured.contentType = headers['content-type']
         if (typeof headers['retry-after'] === 'string') captured.retryAfter = headers['retry-after']
+        if (typeof headers['cache-control'] === 'string') captured.cacheControl = headers['cache-control']
         const value = headers['set-cookie']
         if (Array.isArray(value)) {
           captured.setCookies = [...value]
@@ -1475,7 +1477,7 @@ describe('resource-form routes and fallback (dsh 0.2.2+)', () => {
     const { routes } = fakeWebAuthContext('0.0.0.0')
     const byPath = new Map(routes.map((route) => [route.path, route as WebRoute & { auth?: string }]))
     expect(byPath.get('/login')?.auth).toBe('anonymous')
-    for (const path of ['/api/auth/status', '/api/auth/login', '/api/auth/register']) {
+    for (const path of ['/api/auth/status', '/api/auth/about', '/api/auth/login', '/api/auth/register']) {
       expect(byPath.get(path)?.auth).toBe('anonymous')
     }
   })
@@ -1533,6 +1535,54 @@ describe('GET /api/auth/status', () => {
     registerCredentials('admin', 'supersecret1')
     const status = await readStatus('127.0.0.1', { ip: '127.0.0.1', host: '127.0.0.1:3080' })
     expect(status).toEqual({ registered: true, authenticated: true, session: false, trusted: true, username: 'admin' })
+  })
+})
+
+// ── GET /api/auth/about: the settings tab's version/repository card ──────────
+
+describe('GET /api/auth/about', () => {
+  /** Read the about endpoint as `caller` and return its parsed payload. */
+  async function readAbout(caller: { ip?: string; host?: string } = {}) {
+    const { routes } = fakeWebAuthContext('0.0.0.0')
+    const { captured, res } = jsonResponseCapture()
+    await findRoute(routes, '/api/auth/about').handler(httpRequest({ url: '/api/auth/about', ...caller }), res)
+    return { captured, body: JSON.parse(captured.body ?? '{}') as { version?: string; repository?: string } }
+  }
+
+  it('reports the running package version and a browsable repository link', async () => {
+    // The node half reads its own package.json, so the card names the version
+    // this server actually runs even when a browser holds a cached bundle.
+    const manifest = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as {
+      version?: string
+    }
+    const { captured, body } = await readAbout()
+    expect(captured.statusCode).toBe(200)
+    expect(captured.contentType).toBe('application/json')
+    expect(captured.cacheControl).toBe('no-store')
+    expect(body).toEqual({
+      version: manifest.version,
+      repository: 'https://github.com/GDWhisper/dsh-web-startup-auth',
+    })
+  })
+
+  it('answers a remote, cookie-less caller instead of 401', async () => {
+    // Static metadata, not caller state: the card may render before any session
+    // exists (loopback trust), and the payload is public registry information.
+    const { captured, body } = await readAbout(remote)
+    expect(captured.statusCode).toBe(200)
+    expect(body.version).toBeTypeOf('string')
+  })
+
+  it('rejects non-GET methods', async () => {
+    for (const method of ['POST', 'PUT', 'HEAD', 'OPTIONS']) {
+      const { routes } = fakeWebAuthContext('0.0.0.0')
+      const { captured, res } = jsonResponseCapture()
+      await findRoute(routes, '/api/auth/about').handler(
+        httpRequest({ url: '/api/auth/about', method }),
+        res,
+      )
+      expect(captured.statusCode, method).toBe(405)
+    }
   })
 })
 

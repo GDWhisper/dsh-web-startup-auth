@@ -12,7 +12,7 @@ dsh 插件 `dsh-web-startup-auth` 的入场指南。
 - 三个插件入口（`package.json` 的 `exports` 子路径分别暴露）：
   - `dsh-web-startup-auth/startup` → 插件 id `remote-web-startup`（`src/startup.ts`）：与原版 `@deepseek-ai/dsh-web-app/startup` 的区别是**不拒绝 `--host 0.0.0.0`**、支持 `--host ::` 等任意 IP 字面量（#35：原地拓宽上游 webserver 的 host schema，见 `docs/agent/ipv6-bind.md`），提供同名 `webStartup` 服务；`trustedHosts` 携带**完整围栏权威表**（`--trusted-host` 值 + 绑定推导的 LAN/IPv6 权威，`connection` 行经官方 `!!js ctx.webStartup.trustedHosts` 表达式消费）；`--public-url`、`--tls-cert`/`--tls-key` 透传给 0.2.1 行的 webStartup 消费方（rc.2 上清晰报错而非静默忽略）。
   - `dsh-web-startup-auth/auth` → 插件 id `web-auth`（`src/auth.ts`）：登录/注册页、会话 cookie、`/api` 路由保护（双层：注册包装默认拒绝 + 上游官方 `connection/request` waterfall 权威闸门，`docs/agent/auth-mechanics.md`「路由保护顺序」）、原生浏览器认证 cookie 补签（0.1.2 上游的 `dsh-auth-*` 签名 cookie）、**可选滑块拼图验证**（`src/slider/`，默认关闭，装饰性——见 `docs/agent/human-verification.md`）、`webAuth` 服务。
-  - `dsh-web-startup-auth/client` → 前端插件（`src/client/index.tsx`，产物 `lib/client.js`）：向 DSH 设置面板 `settings.section` slot 注册「认证」标签页（退出登录 + 修改用户名 + 修改密码 + 会话有效期 + 拼图验证开关）。
+  - `dsh-web-startup-auth/client` → 前端插件（`src/client/index.tsx`，产物 `lib/client.js`）：向 DSH 设置面板 `settings.section` slot 注册「认证」标签页（退出登录 + 修改用户名 + 修改密码 + 会话有效期 + 拼图验证开关 + 页底「插件信息」的版本与 GitHub 仓库入口（图标+名称，不显示明文地址），后者读 `/api/auth/about`，由 `src/plugin-manifest.ts` 从服务端自身的 `package.json` 取值）。
 - 构建流水线：`src/*.ts` → `tsc` → `lib/*.js`，前端插件额外 `tsdown` → `lib/client.js`（**必须 `npm run build` 后插件才能加载**，`exports` 指向 `lib/`）。`build` 会先清空 `lib/`——它**是入库的**，`tsc` 不会删除孤儿产物，不清理的话删掉一个源文件后旧产物仍会随 `npm pack` 发布。
 - 母体（原版 web-app bundle）在 `~/coding/research/deepseek-harness/packages/bundle/web-app/`（作者本机路径，见上方「路径约定」），涉及对比/移植时先对照它。
 

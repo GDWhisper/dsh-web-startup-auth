@@ -113,6 +113,28 @@ async function readSlideVerification(): Promise<boolean | undefined> {
   }
 }
 
+/** The answer shape of `/api/auth/about`; a field is absent when the package manifest lacks it. */
+type AboutBody = { version?: string; repository?: string }
+
+/**
+ * Reads the running plugin's version and repository link; `undefined` means
+ * "could not read". The node half answers from its own `package.json`, so the
+ * card cannot claim a version this server is not running.
+ */
+async function readAbout(): Promise<AboutBody | undefined> {
+  try {
+    const res = await fetch('/api/auth/about')
+    if (!res.ok) return undefined
+    const data = (await res.json()) as { version?: unknown; repository?: unknown }
+    return {
+      ...(typeof data.version === 'string' ? { version: data.version } : {}),
+      ...(typeof data.repository === 'string' ? { repository: data.repository } : {}),
+    }
+  } catch {
+    return undefined
+  }
+}
+
 /** A read handed to the first tab that mounts: what settled, plus what is still in flight. */
 type Prefetch<T> = { settled?: T; pending?: Promise<T> }
 
@@ -147,6 +169,7 @@ const takeStatusPrefetch = startPrefetch(readStatus)
 const takePolicyPrefetch = startPrefetch(readPolicy)
 const takeSessionMaxAgePrefetch = startPrefetch(readSessionMaxAge)
 const takeSlideVerificationPrefetch = startPrefetch(readSlideVerification)
+const takeAboutPrefetch = startPrefetch(readAbout)
 
 /**
  * The account state behind the tab.
@@ -284,6 +307,29 @@ function useSlideVerification(): [boolean | undefined, (value: boolean) => void]
 }
 
 /**
+ * Tracks the running plugin's version and repository for the about card.
+ *
+ * Unlike the settings reads above this is static package metadata, not a state
+ * verdict, so there is no "unknown" rendering to get wrong: `undefined` means
+ * the read has not answered (or failed) and the card renders nothing at all.
+ * It still rides the prefetch pattern — a request born while the bundle
+ * initializes queues behind the SPA's startup burst like the others.
+ */
+function useAbout(): AboutBody | undefined {
+  const [prefetch] = useState(takeAboutPrefetch)
+  const [about, setAbout] = useState<AboutBody | undefined>(prefetch.settled)
+  useEffect(() => {
+    if (prefetch.settled !== undefined) return
+    let cancelled = false
+    void (prefetch.pending ?? readAbout()).then((value) => {
+      if (!cancelled && value !== undefined) setAbout(value)
+    })
+    return () => { cancelled = true }
+  }, [prefetch])
+  return about
+}
+
+/**
  * Replace the settings nav's default gear for our row with the shield glyph.
  * Identity comes from the label text because the row button carries no id
  * attribute (React's `key` never reaches the DOM). Geometry and class are
@@ -341,6 +387,25 @@ function installAuthNavIcon(): void {
 type Notice = { kind: 'ok' | 'error'; text: string; owner: 'username' | 'password' | 'account' | 'policy' | 'sessionMaxAge' | 'challenge' }
 
 /**
+ * GitHub mark for the about card's repository row.
+ *
+ * A mark plus the word "GitHub" identifies the destination without printing the
+ * address: the URL is long, wraps badly in the 460px card, and reads as noise
+ * next to a version number. `currentColor` keeps it on the theme's link color;
+ * `aria-hidden` leaves the link's own label to describe the target.
+ */
+function GitHubMark(): ReactElement {
+  return (
+    <svg width={14} height={14} viewBox="0 0 24 24" aria-hidden="true" focusable="false" style={{ flexShrink: 0 }}>
+      <path
+        fill="currentColor"
+        d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"
+      />
+    </svg>
+  )
+}
+
+/**
  * The settings tab content. Sign-out navigates back to the login page;
  * change-username / change-password post to the auth endpoints and show the
  * outcome inline.
@@ -379,6 +444,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
   const [loopbackLoginCheck, setLoopbackLoginCheck] = useLoopbackLoginCheck()
   const [sessionMaxAgeDays, setSessionMaxAgeDays] = useSessionMaxAge()
   const [slideVerification, setSlideVerification] = useSlideVerification()
+  const about = useAbout()
   const [newUsername, setNewUsername] = useState('')
   const [usernamePassword, setUsernamePassword] = useState('')
   const [oldPassword, setOldPassword] = useState('')
@@ -1028,6 +1094,48 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
               {notice.text}
             </p>
           )}
+        </section>
+      )}
+
+      {/* Static identity for issue reports: the version is the running server's
+          (read from its own package.json), not a build-time copy, and the
+          repository row links out through a GitHub mark + name instead of
+          printing the URL. Rendered only once the read answered — a failed read
+          shows nothing rather than a version this server might not be running. */}
+      {about !== undefined && (about.version !== undefined || about.repository !== undefined) && (
+        <section style={cardStyle}>
+          <h2 style={{ fontSize: 16, fontWeight: 600, margin: '0 0 12px', color: 'var(--dsw-alias-label-primary, #333)' }}>插件信息</h2>
+          <dl style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '6px 12px', margin: 0, fontSize: 13, lineHeight: 1.7 }}>
+            {about.version !== undefined && (
+              <>
+                <dt style={{ color: 'var(--dsw-alias-label-tertiary, #666)' }}>版本</dt>
+                <dd style={{ margin: 0, color: 'var(--dsw-alias-label-primary, #333)' }}>v{about.version}</dd>
+              </>
+            )}
+            {about.repository !== undefined && (
+              <>
+                <dt style={{ color: 'var(--dsw-alias-label-tertiary, #666)' }}>仓库</dt>
+                <dd style={{ margin: 0 }}>
+                  <a
+                    href={about.repository}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="在 GitHub 打开本插件仓库"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      color: 'var(--dsw-alias-link, #4d6bfe)',
+                      textDecoration: 'none',
+                    }}
+                  >
+                    <GitHubMark />
+                    GitHub
+                  </a>
+                </dd>
+              </>
+            )}
+          </dl>
         </section>
       )}
     </div>

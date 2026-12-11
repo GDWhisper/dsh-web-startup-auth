@@ -1,6 +1,6 @@
 # 设置面板「认证」标签页（前端插件 + UI 行为）
 
-> 覆盖：前端插件机制在本项目的落地、slot 注册、导航图标 DOM 替换、暗黑模式 token、三个状态读的预取与未知态闸门、账号卡四态。通用前端插件知识见 `dsh-plugin-basics.md`。
+> 覆盖：前端插件机制在本项目的落地、slot 注册、导航图标 DOM 替换、暗黑模式 token、后端读的预取与未知态闸门、账号卡四态、插件信息卡（版本/仓库）。通用前端插件知识见 `dsh-plugin-basics.md`。
 
 ## 机制总览
 
@@ -22,15 +22,17 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 
 **开启成功且当前无会话时直接跳 `/login`**：那一刻本浏览器的隐式信任已经撤掉，SPA 里所有受保护 RPC 都在 401，只刷新卡片等于留个半死的界面。账号卡因此是**四态**：`signedIn`（退出按钮）/ 免登录（`trusted === true`，说明文案、无按钮）/ 未登录且不受信（`前往登录` 按钮）/ **未知**（见下条）。
 
-## 标签页的四个读都必须预取，且读不到时不得拿默认值充数（浏览器实测 2026-09-16）
+## 标签页的读都必须预取，且读不到时不得拿默认值充数（浏览器实测 2026-09-16）
 
-认证页读四处后端状态——`/api/auth/status`（账号卡）、`/api/auth/policy`（登录要求开关）、`/api/auth/session-max-age`（有效期档位）、`/api/auth/challenge-policy`（拼图验证开关）。它们原本都在**面板挂载时**才发请求，于是出生在 SPA 启动请求波的正中间，要和其余请求抢同源 6 条连接。实测（资源计时）：请求自身只要 4-8ms（stalled 1ms + TTFB 2-5ms）、干净实例最慢的启动请求 74ms，但用户实机（会话/插件/工作区数据量大得多）会看到认证页停在「正在读取登录状态…」**十几秒**——等待不来自请求本身，而来自它排队的时机。
+认证页读五处后端数据——`/api/auth/status`（账号卡）、`/api/auth/policy`（登录要求开关）、`/api/auth/session-max-age`（有效期档位）、`/api/auth/challenge-policy`（拼图验证开关）、`/api/auth/about`（页底插件信息卡）。前四处原本都在**面板挂载时**才发请求，于是出生在 SPA 启动请求波的正中间，要和其余请求抢同源 6 条连接。实测（资源计时）：请求自身只要 4-8ms（stalled 1ms + TTFB 2-5ms）、干净实例最慢的启动请求 74ms，但用户实机（会话/插件/工作区数据量大得多）会看到认证页停在「正在读取登录状态…」**十几秒**——等待不来自请求本身，而来自它排队的时机。
 
 修复分两半：
 
-**① 预取**：`startPrefetch` 通用工具在模块顶层（bundle 初始化执行模块体时）就发起读并缓存（`inflight` + settle 后的 `settled`），交给首个挂载的标签页**一次性消费**（`useState` 惰性初值）。实测三个请求都在 ~433ms 发出、面板打开**不新增请求**、首帧即正确（开关直接是 ON、账号卡直接是「当前登录：admin」）；重挂载与 `refresh()` 一律新发请求（实测关面板再开、翻转开关各新增 1 条），陈旧结果不会被当成当前状态。**新增读（如拼图验证开关）必须照这个模式加**：`readSlideVerification` + `takeSlideVerificationPrefetch` + 一个 `undefined` 表未知的 hook，不要退回挂载时请求。
+**① 预取**：`startPrefetch` 通用工具在模块顶层（bundle 初始化执行模块体时）就发起读并缓存（`inflight` + settle 后的 `settled`），交给首个挂载的标签页**一次性消费**（`useState` 惰性初值）。实测这些请求都在 ~433ms 发出、面板打开**不新增请求**、首帧即正确（开关直接是 ON、账号卡直接是「当前登录：admin」）；重挂载与 `refresh()` 一律新发请求（实测关面板再开、翻转开关各新增 1 条），陈旧结果不会被当成当前状态。
 
-**② 未知态不用默认值充数**：policy/session-max-age/challenge-policy 的 state 类型是 `boolean | undefined` / `number | undefined`，**`undefined` = 没读到**：开关此时 `disabled` + 半透明 + 文案「正在读取登录要求…」/「正在读取设置…」，档位显示「正在读取…」。**绝不能拿 `useState` 的默认值（`false` / 14 天）当渲染值**——那会让「实际已打开」的开关显示成关闭（用户实测反馈；本地复现：开关先 OFF 117ms 再 ON，实机则是十几秒），status 侧同理只走 `statusUnknown` / `failed` 两态。
+**② 未知态不用默认值充数**：policy/session-max-age/challenge-policy 的 state 类型是 `boolean | undefined` / `number | undefined`，**`undefined` = 没读到**：开关此时 `disabled` + 半透明 + 文案「正在读取登录要求…」/「正在读取设置…」，档位显示「正在读取…」。**绝不能拿 `useState` 的默认值（`false` / 14 天）当渲染值**——那会让「实际已打开」的开关显示成关闭（用户实测反馈；本地复现：开关先 OFF 117ms 再 ON，实机则是十几秒），status 侧同理只走 `statusUnknown` / `failed` 两态。about 不是状态判定而是静态元数据：读不到（或读失败）时**整张插件信息卡不渲染**，而不是显示一个服务端可能没在跑的版本号——它没有「未知」的单独文案，因为缺的只是展示，不影响任何操作。
+
+**③ 新增读照抄这套模式**：任何新读（如拼图验证开关、插件信息）都必须是「模块顶层 `startPrefetch` + 首次挂载 `useState` 惰性消费 + 重挂载/刷新重新发请求」，不要退回挂载时请求。
 
 **观察哨**：预取依赖「client bundle 被加载时即执行模块体」（tsdown 的 `__ModuleLoader__.load` 语义）——上游若改成惰性/按需执行 client bundle，预取会退化成挂载时请求（功能不受影响，只是等待回来）。
 
@@ -42,6 +44,16 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 
 **观察哨**：以后任何按 status 推断身份/登录态的新 UI 都必须先过 `statusUnknown` 这道闸。
 
+## 插件信息卡（版本 + 仓库，2026-12-11）
+
+页底「插件信息」卡两行：**版本**（`v` + `package.json` 的 `version`）与**仓库**（GitHub 图标 + 「GitHub」文字的链接，`target="_blank" rel="noopener noreferrer"`，`href` 指向折叠后的完整仓库地址；**地址本身不在界面上明文显示**——长 URL 在 460px 卡里换行难看、和版本号并列只是噪音，识别靠图标与名称，`aria-label` 说明去处）。两个值都由 node 半的 `src/plugin-manifest.ts` 从**本包自己的 `package.json`** 读出，经 `GET /api/auth/about` 交给前端（`{ version, repository }`，manifest 缺哪项就省略哪项）。
+
+- **为什么不在前端内联（build-time define）**：这两个值描述的是「这台服务器实际在跑的插件」。内联值来自构建那一刻的 manifest，浏览器缓存旧 `lib/client.js`（或服务端升级后页面未刷新）时会显示旧版本；服务端读文件才是真相。上游 `ui-settings-general` 的 `CurrentVersionRow` 用 `process.env.DSH_CLIENT_VERSION` 内联，是因为它显示的是 **client build 自己的身份**、且 harness 有完整 build record；本插件没有那套记录，服务端读更简单也更准。
+- **读文件的位置**：`new URL('../package.json', import.meta.url)`——`lib/plugin-manifest.js` 上一级即包根；测试导入 `src/plugin-manifest.ts` 时上一级是仓库根，是同一个文件。`readPluginManifest()` **绝不抛错**：读不到文件、或读到的 manifest 的 `name` 不是本包时返回 `{}`，卡片整张不渲染（fail-soft，不拿默认值充数，也不为展示细节拖垮 auth 层）。真正损坏的 `package.json` 会让 Node 在加载模块时就拒绝（它靠这个文件判定模块格式），属于上游 fail-loud，轮不到这里兜。
+- **仓库链接折叠**：npm 接受多种 `repository` 拼法（`git+https://…git`、`git@host:owner/repo`、`ssh://…`、`github:owner/repo`，对象或字符串形式）。`repositoryHref()` 把它们折叠成 `http(s)://host/owner/repo`（不升级 transport：写的 http 保持 http）；折不出可浏览链接（裸 scheme、ssh 拼法带端口——端口是 git 传输细节不是网页地址）就返回 `undefined`，卡片只显示版本行。拼法表与 `package-manifest.spec.ts` 的 provenance 表一致，另列了拒绝用例。
+- **端点**：`GET /api/auth/about`，**匿名**（`/api/auth/` 前缀天然豁免）、只收 GET（其余 405）、响应带 `cache-control: no-store`（否则缓存答会抵消「服务端是真相」这个设计）。数据是公开的 registry 信息，且设置页在未持会话时也可能渲染（回环隐式信任）——要求登录反而会缺卡片。
+- **观察哨**：若将来 manifest 读不到、或读到的不是本包（打包工具剥离/改名 `package.json`，插件被内联进别的安装形态），卡片会静默消失、`GET /api/auth/about` 返回 `{}`/缺字段，启动日志里有一条 `web-auth: package manifest unreadable; …` 警告；若上游改掉 `/api/auth/` 的匿名豁免，这个端点会跟着登录墙 401、卡片消失（不影响其它功能）。改折叠规则时同步两份测试的拼法表。
+
 ## 导航图标靠 DOM 替换
 
 标签页左侧那枚图标（盾牌+勾）**不是注册方能指定的**——`settings.section` 的 spec 只有 `{ id, order, label }`（`ui-slots` 的 `BaseOptions`/`KindOptions` 没有 `icon`，且写入 ledger 时按白名单拷贝，多余字段直接丢），图标由 shell 的 `ui-settings-general/src/client/SettingsRoot.tsx` 里 `navIcon(id)` 一条**硬编码 if-chain** 决定（只认 `models`/`agent-presets`/`plugins`，其余一律回落 `IconSettingsOutline16` 齿轮），安装产物 0.1.2-rc.1 已核对一致。
@@ -52,7 +64,7 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 
 ## 暗黑模式（issue #25）
 
-标签页样式**不硬编码颜色**，全部走 shell 主题 token——`--dsw-alias-*` / `--dsw-specific-*`（定义于 ui-theme 的 `styles/design-platform.css`，随 `body[data-ds-dark-theme]` 明暗翻转；字面量仅作无主题组合时的浅色回退）。用到的 token：`bg-layer-1`（卡片）/ `bg-overlay`（开关关闭态）/ `border-l2`/`border-l3`/`label-primary`/`label-secondary`/`label-tertiary`/`button-info-fill`（品牌蓝，明 deepseek-500 暗 400）/`state-error-primary`/`state-success-primary`/`specific-input-major`（输入框）/`specific-menu`（退出确认浮层）。
+标签页样式**不硬编码颜色**，全部走 shell 主题 token——`--dsw-alias-*` / `--dsw-specific-*`（定义于 ui-theme 的 `styles/design-platform.css`，随 `body[data-ds-dark-theme]` 明暗翻转；字面量仅作无主题组合时的浅色回退）。用到的 token：`bg-layer-1`（卡片）/ `bg-overlay`（开关关闭态）/ `border-l2`/`border-l3`/`label-primary`/`label-secondary`/`label-tertiary`/`button-info-fill`（品牌蓝，明 deepseek-500 暗 400）/`alias-link`（插件信息卡的仓库链接，明 deepseek-500 暗 400）/`state-error-primary`/`state-success-primary`/`specific-input-major`（输入框）/`specific-menu`（退出确认浮层）。
 
 **观察哨**：上游若改名/删除这些 token 或把 token 挪进 shadow DOM（继承断掉则回退生效、暗色失效），需跟着调；验证方式可参照 ui-theme 的 token 表在静态 harness 里渲染 `AuthSection` 对比明暗两态。
 
