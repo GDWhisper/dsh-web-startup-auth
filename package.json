@@ -46,15 +46,15 @@
     "prepack": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
-    "@deepseek-ai/dsh-credentials": "^0.2.2-rc.1",
-    "@deepseek-ai/dsh-cmdline": "^0.2.2-rc.1",
-    "@deepseek-ai/dsh-host-webserver": "^0.2.2-rc.1",
+    "@deepseek-ai/dsh-credentials": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-cmdline": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-host-webserver": "^0.3.0-rc.1",
     "@deepseek-ai/schemastery": "^3.18.1",
     "commander": "^15.0.0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh": ">=0.1.7-rc.1 <0.3.0-0",
+    "@deepseek-ai/dsh": ">=0.1.7-rc.1 <0.4.0-0",
     "react": "^18.2.0"
   },
   "peerDependenciesMeta": {
@@ -63,8 +63,8 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-client-ui-settings": "^0.2.2-rc.1",
-    "@deepseek-ai/dsh-client-ui-slots": "^0.2.2-rc.1",
+    "@deepseek-ai/dsh-client-ui-settings": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-slots": "^0.3.0-rc.1",
     "@types/node": "^26.0.0",
     "@types/react": "^18.3.1",
     "react": "^18.2.0",

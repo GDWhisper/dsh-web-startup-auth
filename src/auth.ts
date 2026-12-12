@@ -1596,7 +1596,11 @@ export function apply(ctx: Context, _config: Config): void {
   // OUTSIDE the exact/prefix route tables and would otherwise answer every
   // unauthenticated index request with upstream's bare-text 401.
   type RouteLike = WebRoute | WebResourceRoute
-  type FallbackLike = WebRoute['handler'] | Pick<WebResourceRoute, 'resource'>
+  // 0.3.0 widened the fallback seat to `{ handler, auth } | { resource, auth }`
+  // (upstream stores a bare function as `{ handler }` internally); 0.2.x keeps
+  // the function-or-resource forms. Accept all of them so one build serves
+  // every tracked line.
+  type FallbackLike = WebRoute['handler'] | Pick<WebRoute, 'handler' | 'auth'> | Pick<WebResourceRoute, 'resource' | 'auth'>
   const tables = webServer as unknown as {
     exact?: Map<string, RouteLike>
     prefixes?: Map<string, RouteLike>
@@ -1619,8 +1623,10 @@ export function apply(ctx: Context, _config: Config): void {
    */
   const isResourceRoute = (route: RouteLike): route is WebResourceRoute =>
     typeof (route as { resource?: unknown }).resource === 'function'
-  const isResourceFallback = (fallback: FallbackLike): fallback is Pick<WebResourceRoute, 'resource'> =>
+  const isResourceFallback = (fallback: FallbackLike): fallback is Pick<WebResourceRoute, 'resource' | 'auth'> =>
     typeof fallback !== 'function' && typeof (fallback as { resource?: unknown }).resource === 'function'
+  const isHandlerFallback = (fallback: FallbackLike): fallback is Pick<WebRoute, 'handler' | 'auth'> =>
+    typeof fallback !== 'function' && typeof (fallback as { handler?: unknown }).handler === 'function'
 
   /**
    * Whether a pathname is claimed by an exact/prefix route. Only fallback
@@ -1690,7 +1696,9 @@ export function apply(ctx: Context, _config: Config): void {
   for (const route of tables.upgrades?.values() ?? []) wrapUpgradeHandler(route)
   if (tables.fallback !== undefined) {
     if (isResourceFallback(tables.fallback)) assertResourceDispatch()
-    else tables.fallback = wrapFallback(tables.fallback)
+    else if (isHandlerFallback(tables.fallback)) {
+      tables.fallback = { ...tables.fallback, handler: wrapFallback(tables.fallback.handler) }
+    } else tables.fallback = wrapFallback(tables.fallback)
   }
   const hasRetroResource = [...(tables.exact?.values() ?? []), ...(tables.prefixes?.values() ?? [])]
     .some(isResourceRoute)
@@ -1710,6 +1718,9 @@ export function apply(ctx: Context, _config: Config): void {
     if (isResourceFallback(fallback)) {
       assertResourceDispatch()
       return originalRegisterFallback(fallback)
+    }
+    if (isHandlerFallback(fallback)) {
+      return originalRegisterFallback({ ...fallback, handler: wrapFallback(fallback.handler) })
     }
     return originalRegisterFallback(wrapFallback(fallback))
   }

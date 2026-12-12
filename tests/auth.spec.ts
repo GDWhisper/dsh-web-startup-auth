@@ -1136,6 +1136,27 @@ describe('index fallback seat wrapping', () => {
     expect(index.captured.statusCode).toBe(302)
     expect(index.captured.location).toBe('/login')
   })
+
+  it('wraps the 0.3.0 object fallback form `{ handler, auth }`', async () => {
+    registerCredentials('admin', 'secret1')
+    const { webServer } = fakeWebAuthContext('0.0.0.0', [], fakeCredentials())
+    // 0.3.0 widened the fallback seat to this object form and stores a bare
+    // function as `{ handler }` internally; the wrapper must keep both the
+    // session guard and the declared auth policy.
+    const register = webServer.registerFallback as (fallback: unknown) => () => void
+    register({ handler: indexFallback, auth: 'required' })
+    const fallback = webServer.fallback as unknown as { handler: WebRoute['handler']; auth?: string }
+    expect(typeof fallback.handler).toBe('function')
+    expect(fallback.auth).toBe('required')
+
+    const rejected = jsonResponseCapture()
+    await fallback.handler(
+      httpRequest({ host: 'dsh.example.com', ip: '192.0.2.92', accept: 'text/html' }),
+      rejected.res,
+    )
+    expect(rejected.captured.statusCode).toBe(302)
+    expect(rejected.captured.location).toBe('/login')
+  })
 })
 
 // 0.2.2 serves the SPA fallback and the client-bundle prefix route as
