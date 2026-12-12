@@ -39,7 +39,7 @@
   - `packages/bundle/web-app/src/startup.ts` — `trustedHosts` 权威列表的生产者（本插件接管照做）；rc.2 的 LAN 推导在其 `resolveLanTrust`（只枚举 IPv4 且只对 `0.0.0.0` 绑定生效），0.2.1 已删除该函数，权威来源统一为 `webStartup.trustedHosts`。
   - `packages/bundle/web-app/src/public-url.ts` — `--public-url` 校验器（未导出子路径，本插件 `src/startup.ts` 本地镜像；升级先 diff）。
 - 涉及认证/信任语义时，对照 harness 的：
-  - `packages/client/connection/src/browser-auth.ts` — 0.1.2 原生浏览器认证：cookie 格式、secret 存储。**本插件「原生 cookie 补签」是对它的精确镜像，升级 dsh 后先 diff 此文件。**
+  - `packages/host/authentication-token/src/browser-auth.ts` — 原生浏览器认证：cookie 格式、secret 存储（0.3.0 起；0.2.x 在 `packages/client/connection/src/browser-auth.ts`）。**本插件「原生 cookie 补签」是对它的精确镜像，升级 dsh 后先 diff 此文件。**
   - `packages/client/connection/src/api-request-trust.ts` — 浏览器信任围栏（DNS rebinding / 跨站防护，403 部分）。
   - `packages/client/connection/src/rpc-host.ts` — `requestRejection` 双闸门（403 信任围栏 + 401 原生 cookie）。
   - 0.1.1 时代的 `PRIVILEGED_METHODS` 已在 0.1.2 删除，不要重建。

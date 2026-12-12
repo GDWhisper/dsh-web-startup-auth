@@ -1,8 +1,8 @@
 # 原生浏览器认证桥接与 isLoopback 覆盖
 
-> 两个针对 dsh 0.1.2+ 上游机制的前端/补签适配。升级 dsh 后必须先 diff `packages/client/connection/src/browser-auth.ts`（本文件是对它的精确镜像），以及 `connection/src/index.ts` 的 `connection/request` 声明与派发位置（`auth-mechanics.md`「路由保护顺序」的 waterfall 闸门耦合点）。
+> 两个针对 dsh 0.1.2+ 上游机制的前端/补签适配。升级 dsh 后必须先 diff `packages/host/authentication-token/src/browser-auth.ts`（0.3.0 起；0.2.x 在 `packages/client/connection/src/browser-auth.ts`——本文件是对它的精确镜像），以及 `connection/src/index.ts` 的 `connection/request` 声明与派发位置（`auth-mechanics.md`「路由保护顺序」的 waterfall 闸门耦合点）。
 
-## 原生浏览器认证桥接（dsh 0.1.2 起，当前基线 0.2.2-rc.1，替代旧「特权 API 回环放行」）
+## 原生浏览器认证桥接（dsh 0.1.2 起；0.3.0 起实现在 `host/authentication-token`，cookie 协议不变；当前基线 0.3.0-rc.1，替代旧「特权 API 回环放行」）
 
 0.1.2 上游自带浏览器认证（`packages/client/connection/src/browser-auth.ts`）：`/api` 闸门 = 信任围栏（`isTrustedApiRequest`，403）+ 原生签名 cookie 检查（`isAuthenticated`，401），`index.html` 也被 `authorizeIndex` 把守，**无回环豁免**（回环也要原生 cookie）。旧版靠「Host/Origin 改写绕过 `PRIVILEGED_METHODS`」的靶子（`PRIVILEGED_METHODS` 与 `authority:"loopback"` channel）**已被上游删除**——改写若还在反而自伤（原生按改写后 authority 找 cookie 名必 401），故 0.1.2 迁移时整段删除。
 
@@ -13,6 +13,7 @@
 - **secret 缺席竞态**：connection 插件激活时才建 secret，可能晚于本插件——secret 缺席时本次不补签、下请求重试；**绝不自己创建**（密钥归上游）。缓存按 credentials 服务实例做 WeakMap，实例更换（重启/重装）自动失效。
 - **补签是强耦合点**：cookie 格式、名称算法、存储 key 任一上游变更都要跟——升级 dsh 后第一步 diff `browser-auth.ts`（`docs/upgrade-dsh-0.1.2-playbook.md` 观察哨；0.1.5-rc.1 已逐项核查零变更，见 `docs/upgrade-dsh-0.1.5-playbook.md`；0.1.5-rc.2 经 npm tarball 产物对比确认与 rc.1 零代码差异；**0.1.7-rc.1 源码 diff 仅 303 重定向目标 `'/'` → `'./'`，cookie 面零变更，并在隔离实例上实测补签通过**，见 `docs/upgrade-dsh-0.1.7-playbook.md`；**0.2.0-rc.1 对 0.1.7-rc.1 零 diff**（`browser-auth.ts`/`rpc-host.ts`/`api-request-trust.ts` 全程零变更，隔离实例实测补签/登出 Max-Age=0 通过，见 `docs/upgrade-dsh-0.2.0-playbook.md`）；**0.2.0-rc.2 对 0.2.0-rc.1 依旧零 diff**（同上三文件 + `connection/src/index.ts` 的 `connection/request` 声明与派发位置均未变，隔离实例实测补签跳板/登出/`auth-reset` 轮换通过，见 `docs/upgrade-dsh-0.2.0-playbook.md` 的 rc.2 段落）；**0.2.1-alpha.2 新增 `secure` 贯通**——`requestAudience(headers, secure)`、`sessionCookie(..., secure)` 追加 `; Secure`、`authorizeIndex`/`isAuthenticated` 增第三参，本插件已镜像为双时代兼容（rc.2 上 `secure` 恒 false、行为字节级不变；TLS 全链实测见 `ipv6-bind.md` 的 E2E 记录），见 `docs/upgrade-dsh-0.2.0-playbook.md`「0.2.1-alpha.2 前瞻审查」）。
 - **`dsh_sid` 仍是唯一认证边界**：只带原生 cookie 不带 `dsh_sid` 的请求照样拒绝——原生 cookie 无账号、30 天不可撤销，登出/改密/`auth-reset` 的可撤销性全靠本插件的会话层兜住（注册包装器 + `connection/request` waterfall 双层，见 `auth-mechanics.md`「路由保护顺序」）。登出响应除清 `dsh_sid` 外追加 `Max-Age=0` 的同名原生 cookie（名字可算、不需 secret）。
+- **0.3.0 起（当前基线 0.3.0-rc.1，2026-12-12 审查）**：实现搬到 `packages/host/authentication-token/src/browser-auth.ts`（`connection` 不再拥有 `browser-auth.ts`，也不再注入 `credentials`）。cookie 协议面**零变更**：`dsh-auth-<sha256(audience)>` 名称、`v1.base64url(payload).base64url(HMAC)` 值格式、`AUTH_RECORD_KEY = credentialKey('client-connection','browser-session')`、secret 存储、`requestAudience`/`sessionCookie` 全部原样。v1 payload **新增** `deviceKind`/`nonce`/可选 `loginAt`，但解析器对旧 payload **向后兼容**：缺省 `deviceKind='unknown'`、`nonce` 由签名确定性派生（`sha256('dsh-host-authentication-token/legacy-nonce\0' + signature)`），并以派生 `nonce` 计算 fingerprint 交给 login ledger；ledger 对未知 fingerprint 判 `allowed`。因此本插件的旧格式补签**零改动**即可通过 0.3.0 的原生闸门（实测：补签得到的 cookie 通过 `required` 的 `/index.html` → 200 SPA）。原生验证改由 `connection.authentication`（`host/authentication-token` 注册的提供者）在 `webserver/authorize` **bail** 事件里完成，`connection/request` waterfall 仍在 `/api` handler 内、bridge 之前——双层闸门位置不变（见 `auth-mechanics.md`「路由保护顺序」）。
 
 ## 「浏览器端 scope gate」isLoopback 覆盖——0.1.2 换用 transport hook（重要）
 

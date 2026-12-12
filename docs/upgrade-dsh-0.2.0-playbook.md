@@ -459,3 +459,49 @@ typecheck 0 错 / **236/236** / `npm run build` 后 `lib/` 与入库产物逐字
 - 0.2.3-alpha.4：登录页 **200 30013 B**（适配前 401）、`/api/auth/status` 200、匿名 index 302、favicon 200 3634 B、注册/登录/改密可用、authed SPA **200 51682 B**、回环补签 150 B→51682 B、`/api/rpc` 与 `/plugins/*` 401、**真实浏览器**登录后 WebSocket 连接正常（不再「重连中」）。
 - 测试：**239/239**（新增 3 例：尾随参数透传的匿名分支与受保护分支各一、公开路由声明 anonymous 一）。三个用例均做变异验证——去掉真正的转发点后前两个失败，把 `publicAuth` 改成空操作后第三个失败。
 - **落地后独立复核修正的两处自身缺陷**：① `publicAuth` 返回类型原本只是 `T`，把 `auth` 写成任意字符串都能编译，一个笔误就会静默退回 `required`、再次锁死登录页——已改为显式 `T & { auth: 'anonymous' }` 注解，笔误现在是编译错误（实测）；② 透传用例最初只覆盖匿名分支（dist 资源），受保护分支 `protect(forward)` 未被钉住，已补一例。同一轮还清掉了 `serveResource` 守卫里一处冗余展开（`forward` 已闭包捕获 `dispatch`）。
+
+## 0.3.0-rc.1 审查与 bump（2026-12-12）
+
+`next` = **0.3.0-rc.1**（2026-12-12 发布；`latest` 仍 = 0.2.2-rc.5，npm 上**没有 0.3.0 稳定版**，`alpha` = 0.3.0-alpha.1），harness tag `dsh-v0.3.0-rc.1`。按 `docs/release-guide.md` 的「发版触发时机」，0.3.0 线进入 `next` 正式通道，bump 与适配触发。
+
+### 结论
+
+**插件在 0.3.0-rc.1 上可用，需要两处适配**：① **peer 版本门槛必须放宽**——`>=0.1.7-rc.1 <0.3.0-0` 把 0.3.0-rc.1 排除在外，dsh 会跳过整个 bundle（随后 stock web-startup 拒绝 `--host 0.0.0.0`，服务起不来）；② `registerFallback` 的公开类型新增 `{ handler, auth }` 形态（上游内部把裸函数归一为 `{ handler }`），本插件的 fallback 包装需接受对象形态。其余（`publicAuth`、尾随参数透传、`serveResource` 守卫、补签格式）**零改动**。
+
+### 静态观察哨（0.2.2-rc.5 → 0.3.0-rc.1）
+
+| 耦合点 | 变化 | 结论 |
+|---|---|---|
+| `web-app/src/startup.ts`、`public-url.ts` | **零 diff** | ✅ 0.0.0.0 拒绝仍在 → `remote-web-startup` 替换仍是刚需；`parsePublicUrl` 镜像不变 |
+| `host/webserver` 的 `Config.host` | **逐字未变**（`parseIpLiteral`/`isWildcardAddress`/通配拒绝/`bindUrlHost`/`getOrigin`） | ✅ `ipv6-shim` widen 与 `lanHosts` 富化无需调整 |
+| `cordis.patch.yml` 的 `connection` / `web-startup` 行 | 形状不变（`inject: [webStartup]` + `!!js ctx.webStartup.trustedHosts`） | ✅ 我们的 patch 行与四注入语义不变；上游新增无关行（typert-loader、script-realm、authentication-token 等） |
+| `host/authentication-token/src/browser-auth.ts`（新位置） | 从 `connection/src/browser-auth.ts` 搬入；v1 payload 新增 `deviceKind`/`nonce`/可选 `loginAt` | ✅ cookie 名/值格式/`credentialKey('client-connection','browser-session')`/secret 存储不变；旧 payload 被向后兼容接受（`deviceKind='unknown'`、`nonce` 由签名确定性派生、ledger 对未知 fingerprint 判 allowed）→ **补签镜像零改动** |
+| `connection/src/index.ts`、`rpc-host.ts`、新 `authentication.ts` | `HostConnectionService` 构造时注册 `webserver/authorize` bail 监听；认证提供者链 `connection.authentication`；`admit()`/`requestRejection`/`authorizeIndex`/`authorizeConnect`/`authenticatedUrl` 从 connection 移除（`/connect` 与 token 流程移到 `host/authentication-token`） | ✅ 本插件不调用这些被移除的 API（只镜像 cookie）；`connection/request` waterfall 仍在 `/api` handler 内、bridge 之前派发 |
+| `host/webserver/src/index.ts` 的 `serveResource` | 6 参（`req,res,target,resource,signal,peer`），上游在 handler 前按路由 `auth` 裁决（默认 required） | ✅ 我们的尾随参数透传已覆盖；`assertResourceDispatch` 仍可拦截 private `serveResource` |
+| `frontend-static` fallback | `{ resource, auth: selector }`：index 路径 `required`、静态资源 `anonymous` | ✅ `/` 是 remote-connection 的 `anonymous` named route，仍由我们的 `serveResource` 守卫做登录墙；匿名 `/index.html` 上游先 401（`/` 不受影响） |
+| `modules/src/index.ts` | `/plugins` 路由改 `auth: 'anonymous'`；index 注入改 `graphFor(peer.principal)`；`webserver/index-inject` 改为 subject-scoped emit | ✅ 匿名 `/plugins` 仍被我们的守卫 401；本插件不订阅 `index-inject`；boot 图与 `client.js` 引用形状不变 |
+| `ui-settings` slots | `settings.section` 契约不变（`settings.section.view` 是新 Factory，shell 内部用） | ✅ 设置面板「认证」页注册与 `close` props 不变 |
+| `webserver/index-inject.ts` | 零 diff | ✅ |
+| `tsdown.client.ts`、`client/modules` 其余 | 大幅重构（script-realm / isolation / synced config） | ✅ 我们的 `tsdown.config.ts` 自包含，构建正常 |
+
+### 适配改动
+
+1. `package.json`：5 个 `@deepseek-ai/dsh-*` 依赖 `^0.2.2-rc.1` → `^0.3.0-rc.1`；peer `@deepseek-ai/dsh` `<0.3.0-0` → `<0.4.0-0`；重生成 lock（0.3.0 包 peer `cordis ~4.2.0`，旧 lock 的 cordis 4.1.0 ERESOLVE；全新解析到 **cordis 4.2.0 / schemastery 3.20.0**，仍在我们的 `^4.0.1` / `^3.18.1` 内，且各包去重到同一份副本）。
+2. `src/auth.ts`：`FallbackLike` 接受 `{ handler, auth }`；追溯包装与 `registerFallback` 两路在对象形态下包装 `handler` 并保留 `auth` 字段（0.2.x 的 `handle` 本就有 `responder.handler` 分支，双时代安全）。
+3. `tests/package-manifest.spec.ts`：门槛断言改为 `<0.4.0-0`，`-0` 原则与 semver 验证示例同步到 0.4.0；`tests/auth.spec.ts` 新增 1 例 `{ handler, auth }` 包装。
+
+### 构建探针
+
+typecheck 0 错 / **257/257**（较上一基线 +1）/ `npm run build` 通过（`lib/client.js` 54.57 kB —— v0.1.17 的插件信息卡与 tsdown 版本所致，与 dsh 无关）。
+
+### 隔离实例实机（`/tmp/dsh-030` = 0.3.0-rc.1 CLI，`DSH_HOME=/tmp/dsh-030-home`，端口 3431/3432）
+
+- `--dump-config`：`web-startup` disabled、`connection` inject `[webServer, webStartup, webAuth]` + trustedHosts 表达式、`authentication-token` 行存在、本插件三行齐全。
+- `--host 0.0.0.0`（LAN `192.168.5.216:3431`）：匿名 index 302 `/login`、`/login` 200 30013 B、`/api/auth/status` 200、favicon 200 3634 B、匿名 POST `/api/rpc` 401（**上游纯文本 `unauthorized`**，不再到我们的 JSON——状态码语义不变）、匿名 `/plugins/*` 401；注册 200 下发**双 cookie**（`dsh_sid` + `dsh-auth-*`）；authed SPA **200 53062 B**（含 `__DSH_BOOT__`）、`/index.html` 200、client bundle authed 200（3.8 MB combo）/ 匿名 401；错误口令 401、正确登录 200；**仅 `dsh_sid` 的回环/远程导航 200 跳板 + mint 原生 cookie，第二跳通过 `required` 的 `/index.html` → 200 SPA**（证明旧格式补签被 0.3.0 的 authentication-token + ledger 接受）；登出双清后匿名 index 302；`auth-reset` → 旧会话 302、旧口令 401、新口令 200、authed SPA 200。
+- `--host ::`（端口 3432）：v4/v6 回环各自 200 跳板并 mint 对应 audience（`127.0.0.1:3432` / `[::1]:3432`）、IPv6 minted cookie 通过 `/index.html` → 200 SPA；LAN index 302、favicon 200、RPC 401。
+- **0.2.2-rc.5 回归**（同一份产物，`DSH_HOME=/tmp/dsh-022-home`，端口 3433）：匿名 index 302、favicon 200 3634 B、RPC **JSON 401**（0.2.x 无 authorize 前移）、`/plugins` 401、注册/登录、authed SPA **200 44703 B 与基线逐字节一致**、仅 `dsh_sid` 跳板 mint——双时代兼容成立。
+- **完整真实 profile 副本**（`/tmp/dsh-realprobe-home`，含 dsh-ntr/dshmarket/dsh-superagent/ds-bot/tinyfish）：0.3.0 上可启动；**dshmarket@1.86.1 与 dsh-superagent@0.1.0 被其自身版本门槛跳过**（前者要求旧 `@deepseek-ai/dsh-settings` 范围，后者 `engines.dsh ^0.2.1-alpha.2`；需等作者更新或 `dsh plugin allow-version` 显式豁免），dsh-ntr 正常激活；用**真实凭据文件副本** + `auth-reset` 后登录全链路通过（匿名 302、登录 200、SPA 200 52997 B 含本插件 client bundle）。
+
+### 本机升级（2026-12-12）
+
+全局 CLI `0.2.2-rc.5` → `0.3.0-rc.1`（nvm node v24.15.0 全局），停旧进程后以 `dsh web --host 0.0.0.0 --no-open` 重启于 3080；实机复核：匿名 index 302 `/login`、`/login` 200 30013 B、favicon 200 3634 B、RPC 401、`/plugins` 401、`/api/auth/status` `registered:true`（真实凭据未动）。**待用户决定**：dshmarket / dsh-superagent 两个 bundle 在 0.3.0 上可用性（等上游更新，或显式豁免）；0.3.0 稳定版发布后再按 `docs/release-guide.md` 复核并打 tag。

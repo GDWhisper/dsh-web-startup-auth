@@ -6,7 +6,7 @@
 
 dsh 的 webserver host 值域在两个时代是**方向相反的两堵墙**（本插件双时代兼容的主要对象）：
 
-| | 0.2.0 线（rc.2，已被 0.2.1 取代为基线） | 0.2.1 线（alpha.2 起，**当前基线 rc.5**） |
+| | 0.2.0 线（rc.2，已被取代） | 0.2.1 线（alpha.2 起；0.3.0 线 host 面逐字相同，**当前基线 0.3.0-rc.1**） |
 |---|---|---|
 | `WebServer.Config.host` | `z.union([z.const('127.0.0.1'), z.const('0.0.0.0')])`：只收两个 IPv4 字面量，`::` 启动即 schema 校验失败 | `z.transform(z.string(), …具体 IP 字面量…).required()`：只收**一个具体** IPv4/IPv6 字面量，通配 `0.0.0.0`/`::` 被显式拒绝（plain `Error`：「binding every interface would expose remote code execution to the network」） |
 | LAN 信任推导 | web-app `resolveLanTrust`：仅 `0.0.0.0` 绑定 → 枚举非 internal IPv4 接口地址，写入 `webRuntime.trustedHosts`，`connection` 行经 `!!js ctx.webRuntime.trustedHosts` 消费 | 整体删除（`webRuntime` 服务也删了）：`connection` 行改 `inject: [webStartup]` + `!!js ctx.webStartup.trustedHosts`，**LAN 推导移进 webStartup 提供方**——stock 不再推导，本插件接管 |
@@ -108,6 +108,8 @@ dsh 的 webserver host 值域在两个时代是**方向相反的两堵墙**（�
 > **0.2.1-rc.5 观察哨已跑（2026-11-03）**：`next`/`latest` = `0.2.1-rc.5`（`alpha` = 0.2.2-alpha.2）。哨 1–6 全部无触发——`webserver/src/index.ts`（host schema、`bindUrlHost`/`getOrigin`）、`web-app/src/startup.ts`、`web-app/src/public-url.ts` 与 `connection/src/index.ts` 逐字未变；web-app `cordis.patch.yml` 仅多一行无关 client 行（`ui-entry-customization`）。依赖仍是 `^0.2.1-rc.1`，lock 已解析到 rc.5；隔离实例 `--host 0.0.0.0`（LAN 电池）与 `--host ::`（双栈：v4/v6 回环 200、LAN 302 `/login`）均正常启动，四注入 + `trustedHosts` 表达式见 `--dump-config`。
 >
 > **0.2.2-rc.1 观察哨已跑（2026-11-04）**：`next` = `0.2.2-rc.1`（`latest` 仍 = 0.2.1-rc.5，`alpha` = 0.2.2-alpha.3）。哨 1–6 全部无触发——**host schema 逐字未变**（`Config.host` transform、通配拒绝、`bindUrlHost`/`getOrigin` 与 rc.5 零 diff），widen 与 `lanHosts` 无需调整；`connection` 行、trustedHosts 表达式、四个镜像对象、`Inject.resolve` 均零 diff。**新增哨 7 触发**（非 host 面）：webserver 增加 resource 形态，`frontend-static` fallback 与 `modules` `/plugins` 已切换——旧产物的 fallback 包装把 `{ resource }` 当函数，静态资源与登录后 SPA 实测 400；适配见 `docs/agent/auth-mechanics.md`「路由保护顺序」与 playbook「Phase 3 bump（2026-11-04，0.2.2-rc.1）」。适配后隔离实例 `--host 0.0.0.0` 与 `--host ::` 均全绿（0.2.1-rc.5 回归也全绿）。
+
+> **0.3.0-rc.1 观察哨已跑（2026-12-12）**：`next` = `0.3.0-rc.1`（`latest` 仍 = 0.2.2-rc.5，npm 上无 0.3.0 稳定版）。`host/webserver/src/index.ts` 的 `Config.host`、`parseIpLiteral`/`isWildcardAddress`/`bindUrlHost`/`getOrigin` 与 rc.5 **逐字未变**——widen 与 `lanHosts` 无需调整；`web-app/src/startup.ts`、`public-url.ts` 也零 diff。0.3.0 的变化集中在认证架构（`host/authentication-token` + `webserver/authorize` + `connection.authentication`），与 host 绑定面无关；隔离实例 `--host 0.0.0.0` 与 `--host ::` 双栈均全绿（v4/v6 回环补签、LAN 302/401、favicon 200；见 playbook「0.3.0-rc.1 审查与 bump（2026-12-12）」）。
 
 ## 实机验收（E2E 记录，2026-09-27，dsh 0.1.7-rc.1 + 本插件 link）
 
