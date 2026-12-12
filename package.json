@@ -1,6 +1,6 @@
 {
   "name": "dsh-web-startup-auth",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "description": "DSH remote-aware web-startup replacement + username/password auth plugin: allows --host 0.0.0.0 when paired with the auth plugin",
   "repository": {
     "type": "git",
