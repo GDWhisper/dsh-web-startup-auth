@@ -505,3 +505,38 @@ typecheck 0 错 / **257/257**（较上一基线 +1）/ `npm run build` 通过（
 ### 本机升级（2026-12-12）
 
 全局 CLI `0.2.2-rc.5` → `0.3.0-rc.1`（nvm node v24.15.0 全局），停旧进程后以 `dsh web --host 0.0.0.0 --no-open` 重启于 3080；实机复核：匿名 index 302 `/login`、`/login` 200 30013 B、favicon 200 3634 B、RPC 401、`/plugins` 401、`/api/auth/status` `registered:true`（真实凭据未动）。**待用户决定**：dshmarket / dsh-superagent 两个 bundle 在 0.3.0 上可用性（等上游更新，或显式豁免）；0.3.0 稳定版发布后再按 `docs/release-guide.md` 复核并打 tag。
+
+## 基线复核（2026-12-14，0.3.0-rc.2）
+
+`next`/`latest` 均指向 **0.3.0-rc.2**（2026-12-14 发布，`alpha` = 0.3.0-alpha.1），harness tag `dsh-v0.3.0-rc.2`。同日完成三层复核。
+
+### 静态观察哨（0.3.0-rc.1 → rc.2）
+
+| 耦合点 | 变化 | 结论 |
+|---|---|---|
+| `web-app/src/startup.ts`、`public-url.ts`、`cordis.patch.yml` | **零 diff** | ✅ 0.0.0.0 拒绝仍在；`parsePublicUrl` 镜像不变；patch 目标行形状不变 |
+| `host/webserver/src`（含 `serveResource`、host schema） | **零 diff** | ✅ resource 守卫与 `ipv6-shim` widen 无需调整 |
+| `host/authentication-token/src`（`browser-auth.ts`） | **零 diff** | ✅ 补签镜像零改动；发布产物 `lib/` 逐字节相同（仅 `package.json` 版本） |
+| `client/connection/src`（`connection/request` waterfall、`rpc-host.ts`、`api-request-trust.ts`） | **零 diff** | ✅ 双层闸门位置与信任围栏不变 |
+| `frontend-static` | **零 diff** | ✅ fallback `auth` 选择器与 resource 形态不变 |
+| `client/modules/src/index.ts` | 1 行**注释** | ✅ 逻辑零变更；`lib/` 逐字节相同 |
+| `client/ui-settings/src/client/index.ts` | 1 行**注释** | ✅ `settings.section` 契约不变 |
+| `web-app/cua.patch.yml`（新增）、`app-boot/src/migrate-cua.ts`（新增） | Computer Use 补丁层 + profile 迁移 | ✅ 迁移只处理已退休的 `@deepseek-ai/dsh-cua-bundle`，普通 web profile 不触发；新增行与本插件无交集 |
+| `bundle/base/cordis.patch.yml` | 仅注释 | ✅ 无行为变化 |
+
+**依赖范围不变**：`^0.3.0-rc.1` 覆盖同一 `0.3.0` 预发布线（caret 允许同 tuple 的 prerelease），`npm update` 后 lock 解析到 rc.2（7 个包，`cordis 4.2.0` / `schemastery 3.20.0` 不变）；无需改 `package.json` 版本范围。
+
+### 构建探针
+
+typecheck 0 错 / **257/257** / `npm run build` 通过，`lib/` 与入库产物**逐字节一致**（`lib/client.js` 54.57 kB）；仅 `package-lock.json` 变化。
+
+### 隔离实例实机（`/tmp/dsh-rc2-e2e` = 0.3.0-rc.2 CLI，`DSH_HOME=/tmp/dsh-rc2-home`，端口 3441/3442）
+
+- `--dump-config`：`connection` inject `[webServer, webStartup, webAuth]` + `trustedHosts: !!js ctx.webStartup.trustedHosts`、`authentication-token` 行存在、本插件三行齐全。
+- `--host 0.0.0.0`（LAN `192.168.5.216:3441`）：匿名 index 302 `/login`、`/login` 200 **30013 B**、`/api/auth/status` 200、favicon 200 **3634 B**、匿名 POST `/api/rpc` 401 `unauthorized`（12 B）、匿名 `/plugins/*` 401；注册 200 下发**双 cookie**（`dsh_sid` + `dsh-auth-*`）；authed SPA **200 53062 B**（含 `__DSH_BOOT__`）、`/index.html` 200、client bundle authed 200 **3846178 B** / 匿名 401；错误口令 401、正确登录 200；**仅 `dsh_sid`** 的回环与 LAN 导航均 200 跳板（150 B）+ mint 对应 audience 的原生 cookie，第二跳通过 `required` 的 `/index.html` → 200 SPA；登出双清（`Max-Age=0`）后匿名 index 302；`auth-reset` 后旧会话失效（`session:false`）、旧口令 401、新口令 200、authed SPA 200。
+- `--host ::`（端口 3442）：LAN index 302 `/login`、favicon 200、RPC 401、`/plugins` 401；v4/v6 回环各自 200 跳板并 mint 对应 audience（`127.0.0.1:3442` / `[::1]:3442`）、该 cookie 通过 `/index.html` → 200 SPA。
+- 全部数值与 0.3.0-rc.1 基线一致（登录页 30013 B、favicon 3634 B、authed SPA 53062 B）。
+
+### 结论
+
+**源码零改动、无需适配**；按 `docs/release-guide.md` 的「发版触发时机」，纯 lockfile/文档变动**只推 `main`、不打 tag**。0.3.0 稳定版发布后再按发版流程复核。
