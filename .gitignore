@@ -2,3 +2,5 @@ node_modules/
 *.log
 .DS_Store
 .tmp/
+.qoder/
+thinking-effort-loaded.json
