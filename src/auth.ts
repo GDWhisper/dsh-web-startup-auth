@@ -1536,6 +1536,56 @@ export function apply(ctx: Context, _config: Config): void {
     }
 
   /**
+   * Whether the route owner declared this dispatch anonymous.
+   *
+   * dsh 0.2.3+ resolves a route's `auth` rule BEFORE dispatch and runs an
+   * `anonymous` route without a Peer; validating the caller is then the
+   * owner's own job (upstream's `/connect` verifies the launch token and the
+   * remote-connection `/pairing/*` routes verify a pairing ticket). Wrapping
+   * such a route in our session check answers with 302 `/login` or 401 the
+   * request upstream deliberately admitted, so the owner never runs and the
+   * endpoint becomes unreachable without our cookie (issue #62). Mirror
+   * upstream's resolution — call a selector, an omitted rule defaults to
+   * `required` — and leave the route alone when it resolves anonymous.
+   *
+   * Handler and upgrade routes only. Resource routes keep the whole resource
+   * surface behind the session wall on purpose (see the `serveResource`
+   * guard): upstream marks the SPA entry `/`, plugin bundles `/plugins/*` and
+   * static dist assets anonymous because they are front-end assets, and
+   * exempting them would replace our login page with upstream's auth page and
+   * make the printed launch-token URL a working way in.
+   *
+   * A selector is expected to be pure and synchronous: upstream resolves the
+   * rule once at admission and this wrapper resolves it again per dispatch
+   * (upstream's verdict is not observable from here). Upstream's optional
+   * `signal` is not mirrored; a selector that relies on it throws, which the
+   * catch below treats as protected. On dsh lines without a route `auth`
+   * field (0.2.x) every rule is `undefined`, so behavior there is unchanged.
+   */
+  const declaresAnonymous = (
+    auth: WebRoute['auth'],
+    req: IncomingMessage,
+    transport: 'http' | 'upgrade',
+  ): boolean => {
+    if (auth === undefined) return false
+    if (auth === 'anonymous') return true
+    if (typeof auth !== 'function') return false
+    try {
+      return auth({
+        headers: req.headers,
+        method: req.method,
+        url: new URL(req.url ?? '/', 'http://x'),
+        transport,
+        socket: req.socket,
+      }) === 'anonymous'
+    } catch {
+      // A throwing selector is upstream's 400; keep the route protected
+      // instead of opening it by accident.
+      return false
+    }
+  }
+
+  /**
    * Wrap the fallback seat (frontend-static): it serves the whole dist —
    * the SPA index AND the static assets next to it. Only the index paths
    * stay guarded; every other fallback path is a public build artifact
@@ -1567,7 +1617,14 @@ export function apply(ctx: Context, _config: Config): void {
   const wrapHandler = (route: WebRoute): void => {
     if (wrappedHandlers.has(route) || isPublicRoute(route.path)) return
     wrappedHandlers.add(route)
-    route.handler = protect(route.handler)
+    const handler = route.handler
+    const guarded = protect(handler)
+    // Read `route.auth` per dispatch, like upstream does: the owner may
+    // replace the rule after registration (upstream keeps the route object).
+    route.handler = (req, res, ...rest) => {
+      if (declaresAnonymous(route.auth, req, 'http')) return handler(req, res, ...rest)
+      return guarded(req, res, ...rest)
+    }
   }
 
   const wrapUpgradeHandler = (route: WebUpgradeRoute): void => {
@@ -1575,6 +1632,9 @@ export function apply(ctx: Context, _config: Config): void {
     wrappedUpgrades.add(route)
     const originalHandler = route.handler
     route.handler = (req, socket, head, ...rest) => {
+      if (declaresAnonymous(route.auth, req, 'upgrade')) {
+        return originalHandler(req, socket, head, ...rest)
+      }
       if (!isAuthorized(req)) {
         socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n')
         return

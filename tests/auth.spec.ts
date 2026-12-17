@@ -61,7 +61,7 @@ function fakeWebAuthContext(bindHost: string, preRegistered: WebRoute[] = [], cr
     ...protocol !== undefined && { protocol },
     exact: new Map<string, WebRoute>(),
     prefixes: new Map<string, WebRoute>(),
-    upgrades: new Map<string, { path: string; handler: (req: unknown, socket: unknown, head: unknown) => unknown }>(),
+    upgrades: new Map<string, { path: string; auth?: WebRoute['auth']; handler: (req: unknown, socket: unknown, head: unknown, peer?: unknown) => unknown }>(),
     fallback: preFallback,
     register: (route: WebRoute) => {
       routes.push(route)
@@ -69,7 +69,7 @@ function fakeWebAuthContext(bindHost: string, preRegistered: WebRoute[] = [], cr
       table.set(route.path, route)
       return () => {}
     },
-    registerUpgrade: (route: { path: string; handler: (req: unknown, socket: unknown, head: unknown) => unknown }) => {
+    registerUpgrade: (route: { path: string; auth?: WebRoute['auth']; handler: (req: unknown, socket: unknown, head: unknown, peer?: unknown) => unknown }) => {
       webServer.upgrades.set(route.path, route)
       return () => {}
     },
@@ -460,6 +460,210 @@ describe('route wrapping coverage', () => {
       Buffer.alloc(0),
     )
     expect(seenHosts).toEqual([])
+  })
+
+  /**
+   * Issue #62. dsh 0.2.3+ resolves a route's `auth` rule BEFORE dispatch and
+   * runs an `anonymous` route without a Peer: the route owner validates the
+   * caller itself (upstream's `/connect` checks the launch token; the
+   * remote-connection `/pairing/*` handlers check a pairing ticket). Our
+   * session wrapper used to answer those requests first, so an anonymous LAN
+   * caller got 302 `/login` (navigation) or 401 (API) and the official entry
+   * points became unreachable without our cookie.
+   */
+  it('leaves a host-declared anonymous route to its owner', async () => {
+    registerCredentials('admin', 'secret1')
+    let calls = 0
+    let seenPeer: unknown
+    const { routes, webServer } = fakeWebAuthContext('0.0.0.0')
+    webServer.register({
+      kind: 'exact',
+      path: '/connect',
+      auth: 'anonymous',
+      handler: async (_req, res, peer) => {
+        calls += 1
+        seenPeer = peer
+        res.writeHead(401, { 'content-type': 'text/plain' })
+        res.end('unauthorized')
+      },
+    })
+
+    // Remote navigation with no session: the owner's own 401, not our 302.
+    // The trailing Peer argument must survive the exemption branch too (the
+    // 0.2.3 "lost peer -> stuck on Reconnecting" bug class).
+    const peer = { marker: 'anonymous-peer' }
+    const reached = jsonResponseCapture()
+    await findRoute(routes, '/connect').handler(
+      httpRequest({ host: 'dsh.example.com:3080', ip: '192.0.2.80', accept: 'text/html' }),
+      reached.res,
+      peer as never,
+    )
+    expect(reached.captured.statusCode).toBe(401)
+    expect(reached.captured.body).toBe('unauthorized')
+    expect(reached.captured.location).toBeUndefined()
+    expect(calls).toBe(1)
+    expect(seenPeer).toBe(peer)
+  })
+
+  it('retroactively exempts a host-declared anonymous route', async () => {
+    registerCredentials('admin', 'secret1')
+    let calls = 0
+    const thirdParty: WebRoute = {
+      kind: 'prefix',
+      path: '/a2a',
+      auth: 'anonymous',
+      handler: async (_req, res) => {
+        calls += 1
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{"ok":true}')
+      },
+    }
+    const { routes } = fakeWebAuthContext('0.0.0.0', [thirdParty])
+
+    // Remote caller, no session, no native cookie: reaches the owner.
+    const reached = jsonResponseCapture()
+    await findRoute(routes, '/a2a').handler(
+      httpRequest({ host: 'dsh.example.com:3080', ip: '192.0.2.81' }),
+      reached.res,
+    )
+    expect(reached.captured.statusCode).toBe(200)
+    expect(calls).toBe(1)
+  })
+
+  it('keeps an explicitly required route behind the session wall', async () => {
+    registerCredentials('admin', 'secret1')
+    let calls = 0
+    const { routes, webServer } = fakeWebAuthContext('0.0.0.0')
+    webServer.register({
+      kind: 'exact',
+      path: '/gated',
+      auth: 'required',
+      handler: async (_req, res) => {
+        calls += 1
+        res.writeHead(200)
+        res.end()
+      },
+    })
+
+    const rejected = jsonResponseCapture()
+    await findRoute(routes, '/gated').handler(
+      httpRequest({ host: 'dsh.example.com:3080', ip: '192.0.2.82', accept: 'text/html' }),
+      rejected.res,
+    )
+    expect(rejected.captured.statusCode).toBe(302)
+    expect(rejected.captured.location).toBe('/login')
+    expect(calls).toBe(0)
+  })
+
+  it('resolves an auth selector for the current request', async () => {
+    registerCredentials('admin', 'secret1')
+    let calls = 0
+    const seenRequests: Array<{ method?: string; transport: string; pathname: string; socket: unknown }> = []
+    const { routes, webServer } = fakeWebAuthContext('0.0.0.0')
+    webServer.register({
+      kind: 'exact',
+      path: '/selective',
+      // Upstream's contract allows a synchronous per-request selector; only
+      // the anonymous resolution may skip our session layer.
+      auth: (request) => {
+        seenRequests.push({
+          method: request.method,
+          transport: request.transport,
+          pathname: request.url.pathname,
+          socket: request.socket,
+        })
+        return request.method === 'GET' ? 'anonymous' : 'required'
+      },
+      handler: async (_req, res) => {
+        calls += 1
+        res.writeHead(200)
+        res.end()
+      },
+    })
+    const route = findRoute(routes, '/selective')
+
+    const reached = jsonResponseCapture()
+    const getReq = httpRequest({ url: '/selective', host: 'dsh.example.com:3080', ip: '192.0.2.83' })
+    await route.handler(getReq, reached.res)
+    expect(reached.captured.statusCode).toBe(200)
+    expect(calls).toBe(1)
+    expect(seenRequests[0]).toEqual({
+      method: 'GET',
+      transport: 'http',
+      pathname: '/selective',
+      socket: getReq.socket,
+    })
+
+    const rejected = jsonResponseCapture()
+    await route.handler(
+      httpRequest({ method: 'POST', host: 'dsh.example.com:3080', ip: '192.0.2.83' }),
+      rejected.res,
+    )
+    expect(rejected.captured.statusCode).toBe(401)
+    expect(calls).toBe(1)
+  })
+
+  it('leaves a host-declared anonymous upgrade route to its owner', async () => {
+    registerCredentials('admin', 'secret1')
+    let calls = 0
+    let seenPeer: unknown
+    const seenTransports: string[] = []
+    const { webServer } = fakeWebAuthContext('0.0.0.0')
+    webServer.registerUpgrade({
+      path: '/anonymous.mux',
+      // The upgrade path resolves the same rule, with `transport: 'upgrade'`.
+      auth: (request) => {
+        seenTransports.push(request.transport)
+        return 'anonymous'
+      },
+      handler: (_req, _socket, _head, peer) => {
+        calls += 1
+        seenPeer = peer
+      },
+    })
+    const upgradeRoute = webServer.upgrades.get('/anonymous.mux')
+    expect(upgradeRoute).toBeDefined()
+
+    // No session: the owner negotiates the protocol itself.
+    const socket = { end: () => {} } as unknown as Duplex
+    const peer = { marker: 'upgrade-peer' }
+    upgradeRoute!.handler(
+      httpRequest({ host: 'dsh.example.com:3080', ip: '192.0.2.84' }),
+      socket,
+      Buffer.alloc(0),
+      peer,
+    )
+    expect(calls).toBe(1)
+    expect(seenPeer).toBe(peer)
+    expect(seenTransports).toEqual(['upgrade'])
+  })
+
+  it('treats a throwing auth selector as protected', async () => {
+    registerCredentials('admin', 'secret1')
+    let calls = 0
+    const { routes, webServer } = fakeWebAuthContext('0.0.0.0')
+    webServer.register({
+      kind: 'exact',
+      path: '/broken-selector',
+      auth: () => {
+        throw new Error('selector exploded')
+      },
+      handler: async (_req, res) => {
+        calls += 1
+        res.writeHead(200)
+        res.end()
+      },
+    })
+
+    // Fail closed: an unresolvable rule must not open the route by accident.
+    const rejected = jsonResponseCapture()
+    await findRoute(routes, '/broken-selector').handler(
+      httpRequest({ host: 'dsh.example.com:3080', ip: '192.0.2.85', accept: 'text/html' }),
+      rejected.res,
+    )
+    expect(rejected.captured.statusCode).toBe(302)
+    expect(rejected.captured.location).toBe('/login')
+    expect(calls).toBe(0)
   })
 })
 
@@ -1171,6 +1375,7 @@ describe('resource-form routes and fallback (dsh 0.2.2+)', () => {
     kind: 'exact' | 'prefix'
     path: string
     resource: ResourceFn
+    auth?: WebRoute['auth']
   }
 
   const html = (body: string, type = 'text/html'): Response =>
@@ -1363,6 +1568,36 @@ describe('resource-form routes and fallback (dsh 0.2.2+)', () => {
     expect(served.captured.statusCode).toBe(200)
     expect(served.captured.body).toBe('bundle')
     expect(calls).toBe(1)
+  })
+
+  /**
+   * The #62 exemption is deliberately handler/upgrade only (see
+   * `declaresAnonymous`): upstream declares the SPA entry `/` and the
+   * `/plugins/*` bundle route anonymous because they are front-end assets, and
+   * letting anonymous resource routes through would swap our login page for
+   * upstream's auth page and expose client bundles. A resource that needs a
+   * self-authenticating public surface has to register a handler.
+   */
+  it('keeps a host-declared anonymous resource route behind the session wall', async () => {
+    registerCredentials('admin', 'secret1')
+    let calls = 0
+    const resource: ResourceFn = async () => {
+      calls += 1
+      return html('bundle', 'text/javascript')
+    }
+    const { webServer } = fakeResourceWebAuthContext({
+      preResources: [{ kind: 'prefix', path: '/plugins', resource, auth: 'anonymous' }],
+    })
+
+    const rejected = jsonResponseCapture()
+    await (webServer.serveResource as NonNullable<typeof webServer.serveResource>)(
+      httpRequest({ url: '/plugins/client.js', host: 'dsh.example.com', ip: '192.0.2.97' }),
+      rejected.res,
+      new URL('http://placeholder/plugins/client.js'),
+      resource,
+    )
+    expect(rejected.captured.statusCode).toBe(401)
+    expect(calls).toBe(0)
   })
 
   it('keeps a post-activation resource fallback in resource form', async () => {
@@ -2448,4 +2683,3 @@ describe('session max age', () => {
     expect(sessionCookieHeader).toContain('Max-Age=259200')
   })
 })
-
