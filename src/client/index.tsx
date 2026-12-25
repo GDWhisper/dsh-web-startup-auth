@@ -922,6 +922,77 @@ body[data-ds-dark-theme] .dsh-wsa-btn--primary:hover:not(:disabled) {
   cursor: default;
 }
 
+.dsh-wsa-row-stack--disclosure {
+  padding: 0;
+  gap: 0;
+}
+
+.dsh-wsa-list button.dsh-wsa-disclosure-row {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  margin: 0;
+  padding: 14px 16px;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  background-color: transparent;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: opacity 150ms ease;
+}
+
+.dsh-wsa-list button.dsh-wsa-disclosure-row .dsh-wsa-row-body {
+  align-items: flex-start;
+  text-align: left;
+}
+
+.dsh-wsa-row-stack--disclosure:last-child > button.dsh-wsa-disclosure-row:last-child {
+  border-radius: 0 0 9px 9px;
+}
+
+.dsh-wsa-list button.dsh-wsa-disclosure-row:hover:not(:disabled),
+.dsh-wsa-list button.dsh-wsa-disclosure-row:active:not(:disabled) {
+  background: transparent;
+  background-color: transparent;
+}
+
+.dsh-wsa-list button.dsh-wsa-disclosure-row:focus-visible {
+  outline: 2px solid var(--dsw-alias-button-info-fill, #4d6bfe);
+  outline-offset: -2px;
+}
+
+.dsh-wsa-list button.dsh-wsa-disclosure-row:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.dsh-wsa-disclosure-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--dsw-alias-label-tertiary, #646a73);
+  transition: color 150ms ease;
+}
+
+.dsh-wsa-list button.dsh-wsa-disclosure-row:hover:not(:disabled) .dsh-wsa-disclosure-chevron,
+.dsh-wsa-list button.dsh-wsa-disclosure-row[aria-expanded="true"] .dsh-wsa-disclosure-chevron {
+  color: var(--dsw-alias-label-primary, #1f2329);
+}
+
+.dsh-wsa-row-stack--disclosure > .dsh-wsa-inline-form,
+.dsh-wsa-row-stack--disclosure > .dsh-wsa-notice {
+  margin: 0 16px 14px;
+}
+
 .dsh-wsa-select-chevron {
   position: absolute;
   right: 8px;
@@ -1146,14 +1217,18 @@ body[data-ds-dark-theme] .dsh-wsa-popover {
 }
 `
 
-/** Idempotently injects the scoped settings stylesheet into `document.head`. */
+/** Idempotently injects or updates the scoped settings stylesheet in `document.head`. */
 function ensureSettingsStyles(): void {
   if (typeof document === 'undefined') return
-  if (document.getElementById(SETTINGS_STYLE_ID)) return
-  const style = document.createElement('style')
-  style.id = SETTINGS_STYLE_ID
-  style.textContent = SETTINGS_STYLES_CSS
-  document.head.appendChild(style)
+  let style = document.getElementById(SETTINGS_STYLE_ID) as HTMLStyleElement | null
+  if (!style) {
+    style = document.createElement('style')
+    style.id = SETTINGS_STYLE_ID
+    document.head.appendChild(style)
+  }
+  if (style.textContent !== SETTINGS_STYLES_CSS) {
+    style.textContent = SETTINGS_STYLES_CSS
+  }
 }
 
 /** Transient message state (kind drives the color; owner picks the row that shows it). */
@@ -1653,26 +1728,42 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
                 )}
               </div>
 
-              <div className="dsh-wsa-row-stack">
-                <div className="dsh-wsa-row-main">
-                  <div className="dsh-wsa-row-body">
-                    <div className="dsh-wsa-row-label">修改用户名</div>
-                    <p className="dsh-wsa-row-desc">更新管理员登录用户名，需验证当前密码。</p>
-                  </div>
-                  <div className="dsh-wsa-row-control">
-                    <button
-                      type="button"
-                      onClick={() => setExpanded(expanded === 'username' ? null : 'username')}
-                      disabled={busy}
-                      aria-label={expanded === 'username' ? '收起' : '修改用户名'}
-                      aria-expanded={expanded === 'username'}
-                      className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
-                    >
-                      {expanded === 'username' ? '收起' : '修改'}
-                      <Chevron up={expanded === 'username'} />
-                    </button>
-                  </div>
-                </div>
+              <div className="dsh-wsa-row-stack dsh-wsa-row-stack--disclosure">
+                <button
+                  type="button"
+                  onClick={() => setExpanded(expanded === 'username' ? null : 'username')}
+                  disabled={busy}
+                  aria-expanded={expanded === 'username'}
+                  className="dsh-wsa-disclosure-row"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    width: '100%',
+                    margin: 0,
+                    padding: '14px 16px',
+                    border: 0,
+                    boxShadow: 'none',
+                    background: 'transparent',
+                    textAlign: 'left',
+                    appearance: 'none',
+                  }}
+                >
+                  <span
+                    className="dsh-wsa-row-body"
+                    style={{ flex: 1, minWidth: 0, alignItems: 'flex-start', textAlign: 'left' }}
+                  >
+                    <span className="dsh-wsa-row-label">修改用户名</span>
+                    <span className="dsh-wsa-row-desc">更新管理员登录用户名，需验证当前密码。</span>
+                  </span>
+                  <span
+                    className="dsh-wsa-disclosure-chevron"
+                    aria-hidden="true"
+                    style={{ marginLeft: 'auto', flexShrink: 0 }}
+                  >
+                    <Chevron up={expanded === 'username'} />
+                  </span>
+                </button>
                 {expanded === 'username' && (
                   <form
                     className="dsh-wsa-inline-form"
@@ -1723,26 +1814,42 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
                 )}
               </div>
 
-              <div className="dsh-wsa-row-stack">
-                <div className="dsh-wsa-row-main">
-                  <div className="dsh-wsa-row-body">
-                    <div className="dsh-wsa-row-label">修改密码</div>
-                    <p className="dsh-wsa-row-desc">修改管理员登录密码，需验证当前密码。</p>
-                  </div>
-                  <div className="dsh-wsa-row-control">
-                    <button
-                      type="button"
-                      onClick={() => setExpanded(expanded === 'password' ? null : 'password')}
-                      disabled={busy}
-                      aria-label={expanded === 'password' ? '收起' : '修改密码'}
-                      aria-expanded={expanded === 'password'}
-                      className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
-                    >
-                      {expanded === 'password' ? '收起' : '修改'}
-                      <Chevron up={expanded === 'password'} />
-                    </button>
-                  </div>
-                </div>
+              <div className="dsh-wsa-row-stack dsh-wsa-row-stack--disclosure">
+                <button
+                  type="button"
+                  onClick={() => setExpanded(expanded === 'password' ? null : 'password')}
+                  disabled={busy}
+                  aria-expanded={expanded === 'password'}
+                  className="dsh-wsa-disclosure-row"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    width: '100%',
+                    margin: 0,
+                    padding: '14px 16px',
+                    border: 0,
+                    boxShadow: 'none',
+                    background: 'transparent',
+                    textAlign: 'left',
+                    appearance: 'none',
+                  }}
+                >
+                  <span
+                    className="dsh-wsa-row-body"
+                    style={{ flex: 1, minWidth: 0, alignItems: 'flex-start', textAlign: 'left' }}
+                  >
+                    <span className="dsh-wsa-row-label">修改密码</span>
+                    <span className="dsh-wsa-row-desc">修改管理员登录密码，需验证当前密码。</span>
+                  </span>
+                  <span
+                    className="dsh-wsa-disclosure-chevron"
+                    aria-hidden="true"
+                    style={{ marginLeft: 'auto', flexShrink: 0 }}
+                  >
+                    <Chevron up={expanded === 'password'} />
+                  </span>
+                </button>
                 {expanded === 'password' && (
                   <form
                     className="dsh-wsa-inline-form"
