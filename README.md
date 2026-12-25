@@ -4,7 +4,7 @@
 
 [DSH（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness)远程 Web 启动 + 用户名/密码认证插件。
 
-> **版本跟进**：只跟进官方 dsh 的 `next` 通道，不跟 `alpha`。当前基线 dsh **0.3.0-rc.2**；依赖声明 `^0.3.0-rc.1`（`caret` + prerelease 不跨 0.3.0，需手动 bump），peer 门槛 `>=0.1.7-rc.1 <0.4.0-0`。适配审查见 `docs/upgrade-dsh-0.2.0-playbook.md`。
+> **版本跟进**：只跟进官方 dsh 的 `next` 通道，不跟 `alpha`。当前基线 dsh **0.3.0-rc.5**；依赖声明 `^0.3.0-rc.1`（`caret` + prerelease 不跨 0.3.0，需手动 bump），peer 门槛 `>=0.1.7-rc.1 <0.4.0-0`。适配审查见 `docs/upgrade-dsh-0.2.0-playbook.md`。
 >
 > **v0.1.16 起同一份产物同时兼容 dsh 0.2.2 与 0.2.3+**：0.2.3 把鉴权前移到路由级策略、并给分发点追加了参数，旧版插件在新 dsh 上会在进入登录页之前就被拒（表现为登录页 401，等于远程接入被锁死）。本版按两代语义同时适配，**升级 dsh 前后都不需要换插件版本**。如果你已经在 0.2.3 上锁死了：换装 0.1.16 即可恢复，不需要动 dsh 配置。
 
@@ -35,7 +35,7 @@
   - `web-server.log`（`DSH_WEB_LOG_FILE` 可覆盖）：仅在自重启（`self-respawn`）后台拉起新进程时重定向 stdout/stderr；环境变量 `DSH_WEB_ACTIVE_LOG_FILE` 标记实际生效的日志路径。
 - **远程场景修复**（局域网 HTTP 访问的坑）：
   - `crypto.randomUUID` polyfill —— 非安全上下文下该 API 缺失，会导致所有 RPC 失败。
-  - 原生浏览器认证桥接 —— dsh 0.1.2 起（0.3.0 把实现移到 `host/authentication-token`，cookie 协议不变；当前基线 0.3.0-rc.2）上游自带浏览器认证（`dsh-auth-*` 签名 cookie），`/api` 与 `index.html` 一律要求携带、**连回环都不豁免**（本机也得先换 token URL）。本插件为已通过自己认证（`dsh_sid` 会话，或 TCP 对端 + `Host` 双回环的本地请求）的访问者**自动补发该 cookie**：页面导航经一次 200 跳板（meta refresh 回原路径）即带上、登录响应直接下发（不用 3xx：重定向响应里新设的 cookie 不会带给重定向目标，补发会被逐跳重放成 `ERR_TOO_MANY_REDIRECTS`），全程无需接触启动打印的 token URL——「账号/密码 + 可撤销会话」仍是唯一认证入口，上游 cookie 只是通过上游闸门的凭据。
+  - 原生浏览器认证桥接 —— dsh 0.1.2 起（0.3.0 把实现移到 `host/authentication-token`，cookie 协议不变；当前基线 0.3.0-rc.5）上游自带浏览器认证（`dsh-auth-*` 签名 cookie），`/api` 与 `index.html` 一律要求携带、**连回环都不豁免**（本机也得先换 token URL）。本插件为已通过自己认证（`dsh_sid` 会话，或 TCP 对端 + `Host` 双回环的本地请求）的访问者**自动补发该 cookie**：页面导航经一次 200 跳板（meta refresh 回原路径）即带上、登录响应直接下发（不用 3xx：重定向响应里新设的 cookie 不会带给重定向目标，补发会被逐跳重放成 `ERR_TOO_MANY_REDIRECTS`），全程无需接触启动打印的 token URL——「账号/密码 + 可撤销会话」仍是唯一认证入口，上游 cookie 只是通过上游闸门的凭据。
 
 ## 安装
 
@@ -55,7 +55,7 @@ dsh plugin --profile web add dsh-web-startup-auth@latest
 
 > `dsh plugin` 是 pnpm 转发器，`--profile <name>` 必填；`add .` 会把当前目录以 `link:` 方式装进 profile。
 
-> **版本范围**：本插件声明支持 dsh `>=0.1.7-rc.1`、不支持 `0.3.0` 起的版本线（含其预发布版）。运行中的 dsh 超出范围时，dsh 会**跳过本 bundle 并打印原因**——这是刻意的 fail-loud：宁可不加载，也不在未适配验证过的 dsh **minor 版本线**上静默运行。注意粒度是 minor 线：同一条线内的后续版本（含 rc 等预发布）会照常加载，每出一条新 minor 线要先完成适配再考虑放宽范围。确需强行启用可走 profile 的 version exemption（插件管理器文档）。
+> **版本范围**：本插件声明支持 dsh `>=0.1.7-rc.1`、不支持 `0.4.0` 起的版本线（含其预发布版）。运行中的 dsh 超出范围时，dsh 会**跳过本 bundle 并打印原因**——这是刻意的 fail-loud：宁可不加载，也不在未适配验证过的 dsh **minor 版本线**上静默运行。注意粒度是 minor 线：同一条线内的后续版本（含 rc 等预发布）会照常加载，每出一条新 minor 线要先完成适配再考虑放宽范围。确需强行启用可走 profile 的 version exemption（插件管理器文档）。
 
 启动：
 

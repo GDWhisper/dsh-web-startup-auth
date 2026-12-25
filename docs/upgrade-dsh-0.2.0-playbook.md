@@ -540,3 +540,49 @@ typecheck 0 错 / **257/257** / `npm run build` 通过，`lib/` 与入库产物*
 ### 结论
 
 **源码零改动、无需适配**；按 `docs/release-guide.md` 的「发版触发时机」，纯 lockfile/文档变动**只推 `main`、不打 tag**。0.3.0 稳定版发布后再按发版流程复核。
+
+## 基线复核（2026-12-25，0.3.0-rc.5）
+
+`next` = **0.3.0-rc.5**（2026-12-23 发布），`latest` = **0.3.0-rc.4**（12-17），`alpha` = 0.4.0-alpha.1（不跟进），harness tag `dsh-v0.3.0-rc.5`。本轮在作者本机升级全局 CLI 到 rc.4 后触发（升级时旧服务仍在运行，随后启动报 `EADDRINUSE`——见文末运维提示），同日完成 rc.2 → rc.5 三层复核。
+
+### 静态观察哨（0.3.0-rc.2 → rc.5；含 rc.3 / rc.4 逐 tag 检查）
+
+| 耦合点 | 变化 | 结论 |
+|---|---|---|
+| `web-app/src/startup.ts`、`public-url.ts`、`cordis.patch.yml` | **零 diff** | ✅ 0.0.0.0 拒绝仍在；`parsePublicUrl` 镜像不变；patch 目标行形状不变 |
+| `host/webserver/src`（含 `Config.host`、`serveResource`、`bindUrlHost`/`getOrigin`） | **零 diff** | ✅ resource 守卫与 `ipv6-shim` widen / `lanHosts` 无需调整 |
+| `host/authentication-token/src`（`browser-auth.ts`）、`host/frontend-static/src` | **零 diff** | ✅ 补签镜像零改动；fallback `auth` 选择器与 resource 形态不变 |
+| `client/connection/src`（`connection/request` waterfall、`rpc-host.ts`、`api-request-trust.ts`） | **零 diff** | ✅ 双层闸门位置与信任围栏不变 |
+| `client/modules/src`、`client/ui-settings/src`、`client/ui-slots/src`、`client/ui-primitives/src` | **零 diff** | ✅ 前端插件扫描与 `settings.section` 契约不变 |
+| `boot/app-boot/src`（含 `compatibility-preflight.ts`） | **零 diff** | ✅ 兼容性预检机制在 rc.2 已存在，行为未变（见下） |
+| `credentials`、`boot/cmdline`、`boot/plugin-manager` 的 `src` | **零 diff** | ✅ 我们直接 import 的库 API 不变（`lib/` 仅版本号变） |
+| 跨 rc.3/rc.4/rc.5 的其余变化 | 版本号；`web-app/presets/chat.patch.yml`（chat 预设收窄到 `web_search`/`web_fetch`、加工作目录上下文）与相关 README/测试；无关的 CUA/app-cast/user-questions/bash/pwsh 改动 | ✅ 与本插件无交集 |
+
+**兼容性预检（`boot/app-boot` `unmetRequirements` / `evaluatePluginCompatibility`）实测语义**：
+
+- 用 `semver.satisfies(runtimeVersion, range, { includePrerelease: true })` 求值（所以 `>=0.1.7-rc.1 <0.4.0-0` 对 `0.3.0-rc.4`/`rc.5` 为 true、对 `0.4.0` 为 false）；
+- 若插件声明 `engines.dsh`，只按它裁决并忽略 `peerDependencies`；否则只检查 `peerDependencies` 中的 `@deepseek-ai/dsh` 与 `@deepseek-ai/dsh-*` 名字；`peerDependenciesMeta.optional: true` **不豁免**；
+- 不满足时 bundle 级在组合期被跳过（`skipping profile bundle …`），bundle 内行由预检逐行禁用（`disabling profile plugin row …`）；豁免方式是 profile 的 `compatibility.json` / `dsh plugin allow-version`。
+
+**依赖范围不变**：`^0.3.0-rc.1` 覆盖同一 `0.3.0` 预发布线，`npm update` 后 lock 解析到 rc.5（`cordis 4.2.1` / `schemastery 3.20.1`，仍在 peer `^4.0.1` / dep `^3.18.1` 内）；无需改 `package.json` 版本范围。
+
+### 构建探针
+
+typecheck 0 错 / **401/401** / `npm run build` 通过；`lib/client.js` 与入库产物逐字节一致，仅 `lib/client.js.map` 因重新构建产生映射差异（sources 未变，按既往基线复核惯例不提交该 map 抖动，已还原），本轮实际文件变动为 `package-lock.json` + 文档。
+
+### 隔离实例实机
+
+**rc.5（`/tmp/dsh-rc5-e2e` = 0.3.0-rc.5 CLI，`DSH_HOME=/tmp/dsh-rc5-home`，端口 3451/3452；同机另建 rc.4 实例 `/tmp/dsh-rc4-home` 端口 3453 对照）**
+
+- `--dump-config`（rc.5/rc.4）：`connection` inject `[webServer, webStartup, webAuth]` + `trustedHosts: !!js ctx.webStartup.trustedHosts`、本插件三行齐全。
+- `--host 0.0.0.0`（LAN `192.168.5.216:3451`）：匿名 index 302 `/login`、`/login` 200 **30013 B**、`/api/auth/status` 200、favicon 200 **3634 B**、匿名 POST `/api/rpc` 401 `unauthorized`（12 B）、匿名 `/plugins/*` 401；注册 200 下发**双 cookie**（`dsh_sid` + `dsh-auth-*`）；authed SPA **200 53062 B**、`/index.html` 200、client bundle authed 200 **3905100 B** / 匿名 401；仅 `dsh_sid` 的回环导航（`accept: text/html`）200 跳板 **150 B** + mint 原生 cookie，第二跳 `/index.html` → 200 SPA（无 `accept: text/html` 时为 303 `/`，与原行为一致）；登出双清（2 条 `Max-Age=0`，会话 cookie 为无状态签名，登出仅清浏览器侧）；`auth-reset` 后旧会话 `session:false`、旧口令 401、新口令 200、authed SPA 200。
+- `#62` anonymous 路由：`GET /connect` 401 纯文本（68 B，上游原生 handler 接管）、`GET /pairing/client.js` 200（19894 B）、`POST /pairing/status` 400 `{"status":"invalid"}`；同时 `/` 仍 302 `/login`、`/plugins/*` 仍 401。
+- 服务控制与升级渠道（本插件新功能在 rc.5 上实测）：`GET /api/remote/restart/status` 200（`supported:true, mode:self-respawn`）/ 匿名 401；`GET /api/plugin-update/check` 200 `{"status":"source-install","current":"0.1.19"}` / 匿名 401；`GET /api/plugin-update/notes?version=0.0.1` 200（`source:none, github 404`）；`POST /api/remote/restart` 202 → 新 PID 2252344、`web-server.log` 记录 `respawning` 并重定向日志、`/login` 200、匿名 `/` 302；`--host ::`（端口 3452）：LAN 302 `/login`、favicon 200、RPC 401、`/plugins/*` 401，v4/v6 回环各自 200 跳板（150 B）mint → `/index.html` 200 53062 B。
+- rc.4 实例（端口 3453）同组探针数值与 rc.5 完全一致（登录页 30013 B、favicon 3634 B、authed SPA 53062 B）；`POST /api/remote/stop` 202 后进程退出、端口释放、runtime state 清空（`running:false`），`dsh web stop` 对两实例正常。
+- 隔离实例均验证后清理；作者本机生产实例（3080）保持运行。
+
+### 结论
+
+**源码零改动、无需适配、无需发版**；按 `docs/release-guide.md`，纯 lockfile/文档变动**只推 `main`、不打 tag**。
+
+**运维提示**：升级全局 dsh 前先 `dsh web stop`。若在旧 `dsh web` 进程仍在运行时执行 `npm i -g @deepseek-ai/dsh@…`，npm 会原地替换全局包目录，旧进程热重载撞上半替换状态会刷出大量 `disabling profile plugin row … ENOENT`（内存插件树残缺），随后尝试启动新实例又会因端口被旧进程占用报 `EADDRINUSE`；先停旧实例再升级/启动即可避免。0.3.0 稳定版发布后再按发版流程复核。
