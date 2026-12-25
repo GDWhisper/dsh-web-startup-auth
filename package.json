@@ -1,7 +1,8 @@
 {
   "name": "dsh-web-startup-auth",
   "version": "0.1.19",
-  "description": "DSH remote-aware web-startup replacement + username/password auth plugin: allows --host 0.0.0.0 when paired with the auth plugin",
+  "description": "Remote web access (--host 0.0.0.0 / ::) with username/password authentication and one-click restart/stop.",
+  "icon": "./icon.svg",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/GDWhisper/dsh-web-startup-auth.git"
@@ -31,12 +32,15 @@
       "default": "./lib/client.js"
     },
     "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
     "lib",
     "src",
-    "cordis.patch.yml"
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",

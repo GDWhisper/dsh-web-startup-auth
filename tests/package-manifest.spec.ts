@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 /**
@@ -129,5 +129,63 @@ describe('package manifest repository metadata', () => {
       'https://github.com/GDWhisper/dsh-web-startup-auth',
     )
     expect(canonicalRepo('')).toBeUndefined()
+  })
+})
+
+/**
+ * DSH's plugin card reads `icon`, `locale/*.json` (exported via
+ * `./locale/*.json`), and `package.json` (`./package.json`) directly from the
+ * installed package. Keep the manifest entries, icon constraints, and bilingual
+ * metadata aligned so the card never falls back to a blank icon or stale copy.
+ */
+describe('package manifest plugin card metadata', () => {
+  const rootDir = join(import.meta.dirname, '..')
+  const manifest = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8')) as {
+    description?: string
+    icon?: string
+    exports?: Record<string, unknown>
+    files?: string[]
+  }
+  const readLocale = (lang: 'en' | 'zh') =>
+    JSON.parse(readFileSync(join(rootDir, 'locale', `${lang}.json`), 'utf8')) as {
+      meta?: { title?: string; description?: string }
+    }
+
+  it('exports package.json and locale dictionaries and declares the icon', () => {
+    expect(manifest.exports?.['./package.json']).toBe('./package.json')
+    expect(manifest.exports?.['./locale/*.json']).toBe('./locale/*.json')
+    expect(manifest.icon).toBe('./icon.svg')
+  })
+
+  it('includes icon.svg and locale in published files', () => {
+    expect(manifest.files).toContain('icon.svg')
+    expect(manifest.files).toContain('locale')
+  })
+
+  it('ships a valid standalone icon.svg within the size budget', () => {
+    const iconPath = join(rootDir, 'icon.svg')
+    const stats = statSync(iconPath)
+    expect(stats.isFile()).toBe(true)
+    expect(stats.size).toBeLessThanOrEqual(256 * 1024)
+    const svg = readFileSync(iconPath, 'utf8')
+    expect(svg).toContain('viewBox="0 0 36 36"')
+    expect(svg).not.toContain('currentColor')
+  })
+
+  it('defines aligned English plugin card copy in locale/en.json', () => {
+    const en = readLocale('en')
+    expect(en.meta?.title).toBe('Remote & Auth')
+    expect(typeof en.meta?.description).toBe('string')
+    expect(en.meta?.description?.trim().length).toBeGreaterThan(0)
+    expect(en.meta?.description).toBe(manifest.description)
+  })
+
+  it('defines distinct Chinese plugin card copy in locale/zh.json', () => {
+    const en = readLocale('en')
+    const zh = readLocale('zh')
+    expect(zh.meta?.title).toBe('远程与认证')
+    expect(typeof zh.meta?.description).toBe('string')
+    expect(zh.meta?.description?.trim().length).toBeGreaterThan(0)
+    expect(zh.meta?.description).not.toBe(en.meta?.description)
   })
 })

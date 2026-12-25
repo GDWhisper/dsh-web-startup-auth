@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <title>dsh-web-startup-auth</title>
+  <defs>
+    <linearGradient id="shield-bg" x1="5" y1="4" x2="30" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4D7CFE"/>
+      <stop offset="0.52" stop-color="#2563EB"/>
+      <stop offset="1" stop-color="#06B6D4"/>
+    </linearGradient>
+    <linearGradient id="shield-sheen" x1="18" y1="4" x2="18" y2="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.24"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="shield-rim" x1="9" y1="4" x2="28" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.46"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#67E8F9" stop-opacity="0.34"/>
+    </linearGradient>
+    <clipPath id="shield-clip">
+      <path d="M16.86 4.4 Q18 4.02 19.14 4.4 L28.45 7.42 C29.96 7.91 30.8 9.16 30.8 10.72 V16.65 C30.8 23.92 25.82 28.92 18.92 31.76 Q18 32.14 17.08 31.76 C10.18 28.92 5.2 23.92 5.2 16.65 V10.72 C5.2 9.16 6.04 7.91 7.55 7.42 Z"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#shield-clip)">
+    <path d="M16.86 4.4 Q18 4.02 19.14 4.4 L28.45 7.42 C29.96 7.91 30.8 9.16 30.8 10.72 V16.65 C30.8 23.92 25.82 28.92 18.92 31.76 Q18 32.14 17.08 31.76 C10.18 28.92 5.2 23.92 5.2 16.65 V10.72 C5.2 9.16 6.04 7.91 7.55 7.42 Z" fill="url(#shield-bg)"/>
+    <rect x="4" y="3" width="28" height="18" fill="url(#shield-sheen)"/>
+    <path d="M16.86 4.4 Q18 4.02 19.14 4.4 L28.45 7.42 C29.96 7.91 30.8 9.16 30.8 10.72 V16.65 C30.8 23.92 25.82 28.92 18.92 31.76 Q18 32.14 17.08 31.76 C10.18 28.92 5.2 23.92 5.2 16.65 V10.72 C5.2 9.16 6.04 7.91 7.55 7.42 Z" stroke="url(#shield-rim)" stroke-width="1.8" stroke-linejoin="round"/>
+  </g>
+  <path d="M12.2 18.15 L16.2 22.15 L23.65 14.45" stroke="#0F172A" stroke-opacity="0.14" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12.2 17.4 L16.2 21.4 L23.65 13.7" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
