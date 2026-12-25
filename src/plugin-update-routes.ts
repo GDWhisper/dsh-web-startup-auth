@@ -23,6 +23,12 @@ export interface PluginUpdateRouteDeps {
   service: UpdateService
   publicUrl?: string
   expectedProtocol?: string
+  onEvent?: (event: {
+    level: 'info' | 'error'
+    event: string
+    message: string
+    meta?: Record<string, string | number | boolean>
+  }) => void
 }
 
 function sendJson(res: ServerResponse, status: number, data: Record<string, unknown>): void {
@@ -68,7 +74,19 @@ function isJsonContentType(header: string | string[] | undefined): boolean {
 
 /** Build the three protected update routes, ready for `webServer.register`. */
 export function createPluginUpdateRoutes(deps: PluginUpdateRouteDeps): WebRoute[] {
-  const { service, publicUrl, expectedProtocol } = deps
+  const { service, publicUrl, expectedProtocol, onEvent } = deps
+  const emitEvent = (event: {
+    level: 'info' | 'error'
+    event: string
+    message: string
+    meta?: Record<string, string | number | boolean>
+  }): void => {
+    try {
+      onEvent?.(event)
+    } catch {
+      // Event logging must never break update routes.
+    }
+  }
   return [
     {
       kind: 'exact',
@@ -146,6 +164,24 @@ export function createPluginUpdateRoutes(deps: PluginUpdateRouteDeps): WebRoute[
         }
         try {
           const state = await service.apply(version)
+          if (state.status === 'restart-required') {
+            emitEvent({
+              level: 'info',
+              event: 'update_applied',
+              message: '插件已更新，等待重启生效',
+              meta: {
+                ...(state.current ? { fromVersion: state.current } : {}),
+                ...(state.installed ? { toVersion: state.installed } : {}),
+              },
+            })
+          } else if (state.status === 'failed') {
+            emitEvent({
+              level: 'error',
+              event: 'update_failed',
+              message: '插件更新失败',
+              meta: { reason: state.message ?? 'unknown' },
+            })
+          }
           if (state.status === 'applying') {
             sendJson(res, 409, state as unknown as Record<string, unknown>)
             return
@@ -156,6 +192,12 @@ export function createPluginUpdateRoutes(deps: PluginUpdateRouteDeps): WebRoute[
           }
           sendJson(res, 200, state as unknown as Record<string, unknown>)
         } catch (error) {
+          emitEvent({
+            level: 'error',
+            event: 'update_failed',
+            message: '插件更新失败',
+            meta: { reason: error instanceof Error ? error.message : String(error) },
+          })
           sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
         }
       },

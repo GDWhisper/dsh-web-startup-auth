@@ -407,4 +407,55 @@ describe('log-rotation', () => {
     expect(existsSync(`${logFile}.1`)).toBe(true)
     stop()
   })
+
+  it('emits log_rotated and throttled log_rotate_failed events and ignores throwing onEvent callbacks', () => {
+    vi.useFakeTimers()
+    const logFile = join(dir, 'events.log')
+    const events: Array<{ level: string; event: string; message: string; meta: Record<string, string | number> }> = []
+    writeFileSync(logFile, 'e'.repeat(120), 'utf8')
+    const fd = trackFd(openSync(logFile, 'a'))
+
+    const stopRotated = startActiveLogRotation(logFile, {
+      maxBytes: 64,
+      maxBackups: 1,
+      intervalMs: 1_000,
+      matchFds: [fd],
+      onEvent: (event) => {
+        events.push(event)
+        throw new Error('event sink boom')
+      },
+    })
+    vi.advanceTimersByTime(1_000)
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      level: 'info',
+      event: 'log_rotated',
+      message: 'web-server.log 已轮转',
+      meta: { previousSize: 120 },
+    })
+    expect(existsSync(`${logFile}.1`)).toBe(true)
+    stopRotated()
+
+    const warn = vi.fn()
+    const failedEvents: Array<{ level: string; event: string; message: string; meta: Record<string, string | number> }> = []
+    const stopFailed = startActiveLogRotation(logFile, {
+      maxBytes: -1,
+      intervalMs: 1_000,
+      logger: { warn },
+      onEvent: (event) => {
+        failedEvents.push(event)
+        throw new Error('event sink boom')
+      },
+    })
+    vi.advanceTimersByTime(3_000)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(failedEvents).toHaveLength(1)
+    expect(failedEvents[0]).toMatchObject({
+      level: 'warn',
+      event: 'log_rotate_failed',
+      message: 'web-server.log 轮转失败',
+      meta: { reason: 'invalid-options' },
+    })
+    stopFailed()
+  })
 })

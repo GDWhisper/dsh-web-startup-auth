@@ -17,6 +17,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { SESSION_MAX_AGE_CHOICES } from '../session-limits.ts'
 import { readRestartStatus, RestartCard } from './restart-card.tsx'
 import { startUpdatePrefetch, UpdateCard } from './update-card.tsx'
+import { LogsCard } from './logs-card.tsx'
 
 /**
  * Service required before the section can be registered. The settings
@@ -1182,6 +1183,275 @@ body[data-ds-dark-theme] .dsh-wsa-popover {
   font-variant-numeric: tabular-nums;
 }
 
+.dsh-wsa-logs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 26px;
+  padding: 0 2px;
+}
+
+.dsh-wsa-logs-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+}
+
+.dsh-wsa-logs-retention {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-tertiary, #646a73);
+  font-variant-numeric: tabular-nums;
+}
+
+.dsh-wsa-logs-filters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+  background: var(--dsw-alias-bg-layer-2, #f7f8fa);
+}
+
+body[data-ds-dark-theme] .dsh-wsa-logs-filters,
+body[data-ds-dark-theme] .dsh-wsa-logs-custom-range,
+body[data-ds-dark-theme] .dsh-wsa-logs-footer {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2, #25272c) 82%, transparent);
+}
+
+.dsh-wsa-logs-select {
+  width: 100%;
+  min-width: 0;
+  appearance: auto;
+  -webkit-appearance: auto;
+  padding: 0 8px;
+  font-size: 12.5px;
+}
+
+.dsh-wsa-logs-custom-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+  background: var(--dsw-alias-bg-layer-2, #f7f8fa);
+}
+
+.dsh-wsa-logs-range-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 168px;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary, #4e5969);
+}
+
+.dsh-wsa-logs-date-input {
+  height: 30px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+body[data-ds-dark-theme] .dsh-wsa-logs-select,
+body[data-ds-dark-theme] .dsh-wsa-logs-date-input {
+  color-scheme: dark;
+}
+
+.dsh-wsa-logs-range-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.dsh-wsa-logs-filters ~ .dsh-wsa-notice {
+  margin: 10px 16px 0;
+  align-items: center;
+}
+
+.dsh-wsa-logs-retry {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.dsh-wsa-logs-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.dsh-wsa-logs-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary, #646a73);
+}
+
+.dsh-wsa-logs-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 16px 10px 14px;
+  border-left: 2px solid transparent;
+  transition: background-color 120ms ease;
+}
+
+.dsh-wsa-logs-item + .dsh-wsa-logs-item {
+  border-top: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+}
+
+.dsh-wsa-logs-item:hover {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2, #f7f8fa) 62%, transparent);
+}
+
+body[data-ds-dark-theme] .dsh-wsa-logs-item:hover {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary, #ffffff) 4%, transparent);
+}
+
+.dsh-wsa-logs-item[data-level="warn"] {
+  border-left-color: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 72%, transparent);
+}
+
+.dsh-wsa-logs-item[data-level="error"] {
+  border-left-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d4380d) 78%, transparent);
+}
+
+.dsh-wsa-logs-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.dsh-wsa-logs-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  flex-shrink: 0;
+}
+
+.dsh-wsa-logs-badge--info {
+  color: var(--dsw-alias-button-info-fill, #4d6bfe);
+  background: color-mix(in srgb, var(--dsw-alias-button-info-fill, #4d6bfe) 11%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-button-info-fill, #4d6bfe) 24%, transparent);
+}
+
+.dsh-wsa-logs-badge--warn {
+  color: var(--dsw-alias-state-warning-primary, #d48806);
+  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 13%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 28%, transparent);
+}
+
+.dsh-wsa-logs-badge--error {
+  color: var(--dsw-alias-state-error-primary, #d4380d);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d4380d) 12%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d4380d) 28%, transparent);
+}
+
+body[data-ds-dark-theme] .dsh-wsa-logs-badge--info {
+  color: color-mix(in srgb, var(--dsw-alias-button-info-fill, #4d6bfe) 78%, #ffffff);
+  background: color-mix(in srgb, var(--dsw-alias-button-info-fill, #4d6bfe) 18%, transparent);
+}
+
+body[data-ds-dark-theme] .dsh-wsa-logs-badge--warn {
+  color: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 80%, #ffffff);
+  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 18%, transparent);
+}
+
+body[data-ds-dark-theme] .dsh-wsa-logs-badge--error {
+  color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d4380d) 80%, #ffffff);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d4380d) 18%, transparent);
+}
+
+.dsh-wsa-logs-source {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary, #4e5969);
+  flex-shrink: 0;
+}
+
+.dsh-wsa-logs-time {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--dsw-alias-label-tertiary, #646a73);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dsh-wsa-logs-message {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary, #1f2329);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.dsh-wsa-logs-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-top: 1px;
+}
+
+.dsh-wsa-logs-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+  background: var(--dsw-alias-bg-layer-2, #f2f3f5);
+  color: var(--dsw-alias-label-secondary, #4e5969);
+  font-size: 11px;
+  line-height: 1.4;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+body[data-ds-dark-theme] .dsh-wsa-logs-chip {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2, #25272c) 88%, transparent);
+}
+
+.dsh-wsa-logs-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+  background: var(--dsw-alias-bg-layer-2, #f7f8fa);
+  border-radius: 0 0 9px 9px;
+}
+
+.dsh-wsa-logs-count {
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary, #646a73);
+  font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 520px) {
   .dsh-wsa-row,
   .dsh-wsa-row-main {
@@ -1192,6 +1462,19 @@ body[data-ds-dark-theme] .dsh-wsa-popover {
 
   .dsh-wsa-row-control {
     align-self: flex-start;
+  }
+
+  .dsh-wsa-logs-filters {
+    grid-template-columns: 1fr;
+  }
+
+  .dsh-wsa-logs-range-field {
+    flex: 1 1 100%;
+  }
+
+  .dsh-wsa-logs-range-actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 
   .dsh-wsa-popover--right {
@@ -1268,7 +1551,8 @@ function Chevron({ up }: { up: boolean }): ReactElement {
   )
 }
 
-type SettingsTabId = 'account' | 'system'
+type SettingsTabId = 'account' | 'system' | 'logs'
+const TAB_ORDER: readonly SettingsTabId[] = ['account', 'system', 'logs']
 
 /**
  * GitHub mark for the about card's repository row.
@@ -1342,6 +1626,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
   const [activeTab, setActiveTab] = useState<SettingsTabId>('account')
   const accountTabRef = useRef<HTMLButtonElement | null>(null)
   const systemTabRef = useRef<HTMLButtonElement | null>(null)
+  const logsTabRef = useRef<HTMLButtonElement | null>(null)
   const flashTimerRef = useRef<number | undefined>(undefined)
   const busy = authBusy || restartBusy || updateBusy
   const [notice, setNotice] = useState<Notice | undefined>(undefined)
@@ -1377,12 +1662,19 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
   }, [])
 
   const handleTabKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    const currentIndex = TAB_ORDER.indexOf(activeTab)
+    let nextIndex = -1
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % TAB_ORDER.length
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + TAB_ORDER.length) % TAB_ORDER.length
+    else if (event.key === 'Home') nextIndex = 0
+    else if (event.key === 'End') nextIndex = TAB_ORDER.length - 1
+    else return
     event.preventDefault()
-    const next: SettingsTabId = activeTab === 'account' ? 'system' : 'account'
+    const next = TAB_ORDER[nextIndex]
     setActiveTab(next)
     if (next === 'account') accountTabRef.current?.focus()
-    else systemTabRef.current?.focus()
+    else if (next === 'system') systemTabRef.current?.focus()
+    else logsTabRef.current?.focus()
   }, [activeTab])
 
   const signOut = useCallback(async () => {
@@ -1600,12 +1892,25 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
             <span className="dsh-wsa-tab-dot" aria-label="需要重启" title="需要重启" />
           )}
         </button>
+        <button
+          ref={logsTabRef}
+          id="dsh-wsa-tab-logs"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'logs'}
+          aria-controls="dsh-wsa-panel-logs"
+          tabIndex={activeTab === 'logs' ? 0 : -1}
+          className="dsh-wsa-tab"
+          onClick={() => setActiveTab('logs')}
+        >
+          日志
+        </button>
       </div>
 
-      {/* Both panels stay mounted (toggled with `hidden`) so UpdateCard and
+      {/* All panels stay mounted (toggled with `hidden`) so UpdateCard and
           RestartCard consume their prefetches immediately on first open, the
-          NEW badge appears on Tab 1 right away, and switching tabs preserves
-          expanded release notes and restart-attention state. */}
+          NEW badge appears on Tab 2 right away, and switching tabs preserves
+          expanded release notes, restart-attention, and loaded logs state. */}
       <div
         id="dsh-wsa-panel-account"
         role="tabpanel"
@@ -2063,6 +2368,16 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
           onBusyChange={setRestartBusy}
           attention={restartAttention}
         />
+      </div>
+
+      <div
+        id="dsh-wsa-panel-logs"
+        role="tabpanel"
+        aria-labelledby="dsh-wsa-tab-logs"
+        hidden={activeTab !== 'logs'}
+        className="dsh-wsa-panel"
+      >
+        <LogsCard active={activeTab === 'logs'} />
       </div>
 
       {/* Static identity for issue reports: the version is the running server's

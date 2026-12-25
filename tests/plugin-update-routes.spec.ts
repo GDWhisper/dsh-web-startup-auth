@@ -202,4 +202,52 @@ describe('plugin update routes', () => {
     release()
     expect((await first).status).toBe(200)
   })
+
+  it('emits update_applied and update_failed events and ignores throwing onEvent callbacks', async () => {
+    const events: Array<{ level: string; event: string; meta?: Record<string, string | number | boolean> }> = []
+    const onEvent = (event: { level: 'info' | 'error'; event: string; message: string; meta?: Record<string, string | number | boolean> }) => {
+      events.push({ level: event.level, event: event.event, meta: event.meta })
+      throw new Error('event sink boom')
+    }
+    const manager: UpdateManagerLike = {
+      listBundles: async () => [{ name: 'dsh-web-startup-auth', installed: true, source: 'dsh-web-startup-auth@^0.1.19', version: '0.1.19' }],
+      registries: async () => ({ resolved: 'https://registry.npmjs.org' }),
+    }
+    const okService = new UpdateService({
+      resolveManager: () => manager,
+      currentVersion: '0.1.19',
+      installExactVersion: async (version) => ({ version }),
+    })
+    const okRoutes = createPluginUpdateRoutes({ service: okService, onEvent })
+    const applied = await call(okRoutes, PLUGIN_UPDATE_APPLY_PATH, mockRequest({
+      method: 'POST',
+      contentType: 'application/json',
+      body: { version: '0.1.20' },
+    }))
+    expect(applied.status).toBe(200)
+    expect(events[0]).toEqual({
+      level: 'info',
+      event: 'update_applied',
+      meta: { fromVersion: '0.1.19', toVersion: '0.1.20' },
+    })
+
+    const failService = new UpdateService({
+      resolveManager: () => manager,
+      currentVersion: '0.1.19',
+      installExactVersion: async () => ({ error: 'pnpm failed' }),
+    })
+    const failRoutes = createPluginUpdateRoutes({ service: failService, onEvent })
+    const failed = await call(failRoutes, PLUGIN_UPDATE_APPLY_PATH, mockRequest({
+      method: 'POST',
+      contentType: 'application/json',
+      body: { version: '0.1.20' },
+    }))
+    expect(failed.status).toBe(200)
+    expect(failed.body.status).toBe('failed')
+    expect(events[1]).toEqual({
+      level: 'error',
+      event: 'update_failed',
+      meta: { reason: 'pnpm failed' },
+    })
+  })
 })

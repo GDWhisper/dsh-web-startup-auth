@@ -16,6 +16,12 @@ export interface PluginUpdateRouteDeps {
     service: UpdateService;
     publicUrl?: string;
     expectedProtocol?: string;
+    onEvent?: (event: {
+        level: 'info' | 'error';
+        event: string;
+        message: string;
+        meta?: Record<string, string | number | boolean>;
+    }) => void;
 }
 /** Build the three protected update routes, ready for `webServer.register`. */
 export declare function createPluginUpdateRoutes(deps: PluginUpdateRouteDeps): WebRoute[];

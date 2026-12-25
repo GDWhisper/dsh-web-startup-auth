@@ -42,6 +42,12 @@ export interface StartActiveLogRotationOptions extends RotateActiveLogOptions {
   logger?: {
     warn?: (...args: unknown[]) => void
   }
+  onEvent?: (event: {
+    level: 'info' | 'warn'
+    event: 'log_rotated' | 'log_rotate_failed'
+    message: string
+    meta: Record<string, string | number>
+  }) => void
 }
 
 function getErrorCode(err: unknown): string | undefined {
@@ -241,6 +247,19 @@ export function startActiveLogRotation(
       ? options.intervalMs
       : DEFAULT_LOG_CHECK_INTERVAL_MS
   const logger = options.logger
+  const onEvent = options.onEvent
+  const emitEvent = (event: {
+    level: 'info' | 'warn'
+    event: 'log_rotated' | 'log_rotate_failed'
+    message: string
+    meta: Record<string, string | number>
+  }): void => {
+    try {
+      onEvent?.(event)
+    } catch {
+      // Event logging must never break log rotation.
+    }
+  }
   const rotateOpts: RotateActiveLogOptions = {
     maxBytes: options.maxBytes,
     maxBackups: options.maxBackups,
@@ -254,10 +273,24 @@ export function startActiveLogRotation(
     if (stopped) return
     try {
       const result = rotateActiveLogFile(logFile, rotateOpts)
-      if (!result.rotated && result.reason !== undefined && !SILENT_SKIP_REASONS.has(result.reason)) {
+      if (result.rotated) {
+        lastWarnedReason = undefined
+        emitEvent({
+          level: 'info',
+          event: 'log_rotated',
+          message: 'web-server.log 已轮转',
+          meta: { previousSize: result.previousSize ?? 0 },
+        })
+      } else if (result.reason !== undefined && !SILENT_SKIP_REASONS.has(result.reason)) {
         if (result.reason !== lastWarnedReason) {
           lastWarnedReason = result.reason
           logger?.warn?.('web-auth: failed to rotate active log %s: %s', logFile, result.reason)
+          emitEvent({
+            level: 'warn',
+            event: 'log_rotate_failed',
+            message: 'web-server.log 轮转失败',
+            meta: { reason: result.reason },
+          })
         }
       } else {
         lastWarnedReason = undefined
@@ -267,6 +300,12 @@ export function startActiveLogRotation(
       if (reason !== lastWarnedReason) {
         lastWarnedReason = reason
         logger?.warn?.('web-auth: failed to rotate active log %s: %s', logFile, err)
+        emitEvent({
+          level: 'warn',
+          event: 'log_rotate_failed',
+          message: 'web-server.log 轮转失败',
+          meta: { reason },
+        })
       }
     }
   }

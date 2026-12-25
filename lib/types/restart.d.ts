@@ -75,6 +75,12 @@ export interface RestartControllerDeps {
         warn?: (...args: unknown[]) => void;
         error?: (...args: unknown[]) => void;
     };
+    onEvent?: (event: {
+        level: 'info' | 'error';
+        event: string;
+        message: string;
+        meta?: Record<string, string | number | boolean>;
+    }) => void;
 }
 export interface RestartController {
     readonly bootId: string;

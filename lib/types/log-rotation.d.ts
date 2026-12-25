@@ -29,6 +29,12 @@ export interface StartActiveLogRotationOptions extends RotateActiveLogOptions {
     logger?: {
         warn?: (...args: unknown[]) => void;
     };
+    onEvent?: (event: {
+        level: 'info' | 'warn';
+        event: 'log_rotated' | 'log_rotate_failed';
+        message: string;
+        meta: Record<string, string | number>;
+    }) => void;
 }
 /**
  * Rotate the active log file in place if it meets or exceeds `maxBytes`.

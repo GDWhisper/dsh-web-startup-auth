@@ -101,6 +101,12 @@ export interface RestartControllerDeps {
     warn?: (...args: unknown[]) => void
     error?: (...args: unknown[]) => void
   }
+  onEvent?: (event: {
+    level: 'info' | 'error'
+    event: string
+    message: string
+    meta?: Record<string, string | number | boolean>
+  }) => void
 }
 
 export interface RestartController {
@@ -585,6 +591,19 @@ export function createRestartController(deps: RestartControllerDeps): RestartCon
     }
   }
 
+  const emitEvent = (event: {
+    level: 'info' | 'error'
+    event: string
+    message: string
+    meta?: Record<string, string | number | boolean>
+  }): void => {
+    try {
+      deps.onEvent?.(event)
+    } catch {
+      // Event logging must never break restart or stop flows.
+    }
+  }
+
   const clearPendingExit = (): void => {
     if (delayTimer !== undefined) {
       clearTimeout(delayTimer)
@@ -753,6 +772,12 @@ export function createRestartController(deps: RestartControllerDeps): RestartCon
         activeHelper = undefined
         restarting = false
         logError('web-auth: restart helper exited early; aborting exit')
+        emitEvent({
+          level: 'error',
+          event: 'restart_failed',
+          message: '重启辅助进程提前退出，已中止重启',
+          meta: { mode: status.mode, reason: 'helper_exited_early' },
+        })
         return
       }
       const appExit = deps.getAppExit()
@@ -761,6 +786,12 @@ export function createRestartController(deps: RestartControllerDeps): RestartCon
         activeHelper = undefined
         restarting = false
         logError('web-auth: restart aborted because appExit is unavailable')
+        emitEvent({
+          level: 'error',
+          event: 'restart_failed',
+          message: '无法触发重启：appExit 不可用',
+          meta: { mode: status.mode, reason: 'missing_app_exit' },
+        })
         return
       }
       if (status.mode === 'self-respawn' && respawnLogFile !== undefined) {
@@ -768,12 +799,24 @@ export function createRestartController(deps: RestartControllerDeps): RestartCon
       }
       currentHelper?.detach()
       activeHelper = undefined
+      emitEvent({
+        level: 'info',
+        event: 'restart_triggered',
+        message: '已触发远程重启',
+        meta: { mode: status.mode, ...(respawnLogFile ? { logFile: respawnLogFile } : {}) },
+      })
       try {
         appExit(exitCode)
       } catch (error) {
         currentHelper?.cancel()
         restarting = false
         logError('web-auth: restart appExit failed:', error)
+        emitEvent({
+          level: 'error',
+          event: 'restart_failed',
+          message: '触发重启失败',
+          meta: { mode: status.mode, reason: error instanceof Error ? error.message : String(error) },
+        })
       }
     })
 
@@ -824,13 +867,31 @@ export function createRestartController(deps: RestartControllerDeps): RestartCon
       if (appExit === undefined) {
         stopping = false
         logError('web-auth: stop aborted because appExit is unavailable')
+        emitEvent({
+          level: 'error',
+          event: 'stop_failed',
+          message: '无法停止服务：appExit 不可用',
+          meta: { mode: config.mode, reason: 'missing_app_exit' },
+        })
         return
       }
+      emitEvent({
+        level: 'info',
+        event: 'stop_triggered',
+        message: '已触发停止服务',
+        meta: { mode: config.mode },
+      })
       try {
         appExit(0)
       } catch (error) {
         stopping = false
         logError('web-auth: stop appExit failed:', error)
+        emitEvent({
+          level: 'error',
+          event: 'stop_failed',
+          message: '停止服务失败',
+          meta: { mode: config.mode, reason: error instanceof Error ? error.message : String(error) },
+        })
       }
     })
 

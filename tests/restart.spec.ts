@@ -2184,3 +2184,78 @@ describe('isConfirmedWebAuthUnauthorized', () => {
     expect(isConfirmedWebAuthUnauthorized(403, 'application/json', { error: 'unauthorized' })).toBe(false)
   })
 })
+
+describe('restart controller onEvent', () => {
+  it('emits restart_triggered, restart_failed, stop_triggered, and stop_failed without breaking flow when onEvent throws', async () => {
+    const events: Array<{ level: string; event: string; meta?: Record<string, string | number | boolean> }> = []
+    const onEvent = (event: { level: 'info' | 'error'; event: string; message: string; meta?: Record<string, string | number | boolean> }) => {
+      events.push({ level: event.level, event: event.event, meta: event.meta })
+      throw new Error('event sink boom')
+    }
+
+    const req = () => mockRequest({
+      method: 'POST',
+      headers: { 'content-type': 'application/json', host: '127.0.0.1:3080' },
+    })
+
+    // 1) Successful restart (exit mode)
+    const exitCodes: number[] = []
+    const restartOk = createRestartController({
+      getAppExit: () => (code) => { exitCodes.push(code) },
+      getWebStartup: () => webStartupValues(),
+      env: { DSH_WEB_RESTART_MODE: 'exit', DSH_WEB_RESTART_EXIT_CODE: '42' },
+      exitDelayMs: 5,
+      exitFallbackMs: 100,
+      logger: { info: () => {}, error: () => {} },
+      onEvent,
+    })
+    await restartOk.handleRestart(req(), createMockResponse().res)
+    await vi.waitFor(() => expect(exitCodes).toEqual([42]))
+    expect(events[0]).toEqual({ level: 'info', event: 'restart_triggered', meta: { mode: 'exit' } })
+
+    // 2) Failed restart (appExit throws)
+    const restartFail = createRestartController({
+      getAppExit: () => () => { throw new Error('exit boom') },
+      getWebStartup: () => webStartupValues(),
+      env: { DSH_WEB_RESTART_MODE: 'exit' },
+      exitDelayMs: 5,
+      exitFallbackMs: 100,
+      logger: { info: () => {}, error: () => {} },
+      onEvent,
+    })
+    await restartFail.handleRestart(req(), createMockResponse().res)
+    await vi.waitFor(() => expect(events.length).toBe(3))
+    expect(events[2]).toEqual({ level: 'error', event: 'restart_failed', meta: { mode: 'exit', reason: 'exit boom' } })
+
+    // 3) Successful stop
+    const stopCodes: number[] = []
+    const stopOk = createRestartController({
+      getAppExit: () => (code) => { stopCodes.push(code) },
+      getWebStartup: () => webStartupValues(),
+      env: { DSH_WEB_RESTART_MODE: 'exit' },
+      exitDelayMs: 5,
+      exitFallbackMs: 100,
+      logger: { info: () => {}, error: () => {} },
+      onEvent,
+    })
+    await stopOk.handleStop(req(), createMockResponse().res)
+    await vi.waitFor(() => expect(stopCodes).toEqual([0]))
+    expect(events[3]).toEqual({ level: 'info', event: 'stop_triggered', meta: { mode: 'exit' } })
+
+    // 4) Failed stop (appExit disappears before timer)
+    let appExit: ((code: number) => void) | undefined = () => {}
+    const stopFail = createRestartController({
+      getAppExit: () => appExit,
+      getWebStartup: () => webStartupValues(),
+      env: { DSH_WEB_RESTART_MODE: 'exit' },
+      exitDelayMs: 5,
+      exitFallbackMs: 100,
+      logger: { info: () => {}, error: () => {} },
+      onEvent,
+    })
+    await stopFail.handleStop(req(), createMockResponse().res)
+    appExit = undefined
+    await vi.waitFor(() => expect(events.length).toBe(5))
+    expect(events[4]).toEqual({ level: 'error', event: 'stop_failed', meta: { mode: 'exit', reason: 'missing_app_exit' } })
+  })
+})

@@ -12,7 +12,7 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 - **必须插「包根行」**：`ClientModuleRegistry` 按 loader entry 的 `name`（patch 里 insert 的 `name` 字段）当包名去解析 `package.json` 读 `dsh.client`，所以 `cordis.patch.yml` 里除了 `remote-web-startup`/`web-auth` 两个子路径行，还插了一条 **`- id: dsh-web-startup-auth / name: dsh-web-startup-auth`**（纯包名）。删掉它标签页就不会出现。`src/index.ts` 的空 `apply()` 就是为这个包根行存在的（模仿 `ui-settings` 的 node half）。
 - `lib/client.js` 由 `tsdown`（`tsdown.config.ts`，模仿 harness 的 `clientBundle` preset）打包，格式为 `window.__ModuleLoader__.load({ id, factory })`；`react`/`@deepseek-ai/cordis`/`ui-slots` 保持 external（loader 模块表提供），其余依赖内联。
 - 组件 props 必须匹配 `PropsRuntime<'settings.section'>`（owner share 是 `{ close }`），不能用裸 `SettingsSectionOwnerProps`。
-- 前端插件：单层插件 `inject: ['slots']`（等 slots 服务就绪）直接注册「远程&认证」标签页；标签页调 `/api/auth/*`、`/api/plugin-update/*`、`/api/remote/restart*` 与 `/api/remote/stop` 走普通 `fetch`，不走 connection RPC。**镜像/持久化侧无需本插件处理**（远程 mirror host 化由 tapIndex 的 `__DSH_TRANSPORT__.ownsHost` hook 承担，见 `native-auth-bridge.md`「浏览器端 scope gate」）。
+- 前端插件：单层插件 `inject: ['slots']`（等 slots 服务就绪）直接注册「远程&认证」标签页；标签页调 `/api/auth/*`、`/api/plugin-update/*`、`/api/remote/restart*`、`/api/remote/stop` 与 `/api/remote/logs` 走普通 `fetch`，不走 connection RPC。**镜像/持久化侧无需本插件处理**（远程 mirror host 化由 tapIndex 的 `__DSH_TRANSPORT__.ownsHost` hook 承担，见 `native-auth-bridge.md`「浏览器端 scope gate」）。
 - **0.1.2 客户端类型变化**：`@deepseek-ai/dsh-client-runtime` 包（旧 `ClientContext` 来源）已被上游删除，客户端插件直接 `import type { Context } from '@deepseek-ai/cordis'`（cordis 代理在运行时按服务名取属性）；`slots`/`settingsScope` 等 Context 成员的类型合并由消费方的 assembly 包提供，本插件用**窄结构断言**读取（见 `src/client/index.tsx` 注释）而不声明 merge，避免依赖未安装的类型包。
 - 改了 `cordis.patch.yml` 或前端插件后**必须重启 `dsh web`**（patch 按包名缓存、不热加载）。
 
@@ -64,6 +64,14 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 - **停止触发**：确认后发 `POST /api/remote/stop`（`content-type: application/json`，body `{}`）。收到 `202` 或 `409 already_stopping` 进入已停止态并保持 busy 锁（不轮询恢复），提示从终端或服务管理器重新启动；收到 `409 already_restarting` 则切入重启恢复轮询。
 - **已知初始状态**：首次读取到 `stopping === true` 直接进入已停止态；`restarting === true` 直接进入恢复轮询。
 
+## 日志子标签（`src/client/logs-card.tsx` + `src/client/logs-store.ts`）
+
+在「远程&认证」设置页内与「账号与安全」「更新与服务」并列为第 3 个子标签「日志」，消费后端 `GET /api/remote/logs`（见 `auth-mechanics.md`「结构化事件日志」）。
+
+- **按需加载**：首次切入「日志」子标签时才发起请求（不在模块顶层预取，避免打开设置页时产生非必要查询）。
+- **筛选与分页**：支持级别（信息/警告/错误）+ 来源（认证/策略/服务/更新/轮转）+ 时间范围（全部/近 1 小时/近 24 小时/近 7 天/近 30 天/自定义）组合筛选、手动刷新与「加载更多」（对应 `level`/`source`/`since`/`until`/`limit` 1..500/`offset` 0..5000）。
+- **数据边界**：仅展示本插件结构化事件日志 `web-auth-events.jsonl`（前后台启动均记录、敏感字段已过滤、2 MiB × 3 份），不包含 `web-server.log` 中的宿主或其他插件 stdout/stderr 输出。
+
 ## 插件信息卡（版本 + 仓库，2026-12-11）
 
 页底「插件信息」卡两行：**版本**（`v` + `package.json` 的 `version`）与**仓库**（GitHub 图标 + 「GitHub」文字的链接，`target="_blank" rel="noopener noreferrer"`，`href` 指向折叠后的完整仓库地址；**地址本身不在界面上明文显示**——长 URL 在 460px 卡里换行难看、和版本号并列只是噪音，识别靠图标与名称，`aria-label` 说明去处）。两个值都由 node 半的 `src/plugin-manifest.ts` 从**本包自己的 `package.json`** 读出，经 `GET /api/auth/about` 交给前端（`{ version, repository }`，manifest 缺哪项就省略哪项）。
@@ -86,9 +94,10 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 
 标签页采用**分段子标签页（Segmented Tabs）**布局（`max-width: 580px`）：
 
-- 简洁页头 + 水平分段控制器（`role="tablist"`，支持 `ArrowLeft` / `ArrowRight` 切换）：**账号与安全** / **更新与服务**。两个 `tabpanel` 通过 `hidden` 常驻挂载，确保打开面板即可消费预取、在「更新与服务」旁立即显示 **`NEW` 挂牌**（有可用更新时）与琥珀色圆点（待重启时），且切换标签不丢失展开状态或重复发请求。
+- 简洁页头 + 水平分段控制器（`role="tablist"`，支持 `ArrowLeft` / `ArrowRight` / `Home` / `End` 切换）：**账号与安全** / **更新与服务** / **日志**。三个 `tabpanel` 均通过 `hidden` 常驻挂载（`LogsCard` 仅首次切入时按需发请求），确保打开面板即可消费预取、在「更新与服务」旁立即显示 **`NEW` 挂牌**（有可用更新时）与琥珀色圆点（待重启时），且切换标签不丢失展开状态、已加载日志或重复发请求。
 - 「账号与安全」使用低嵌套平面行布局（左文案 / 右控件），分为「账号」（身份与退出确认气泡、行内展开修改用户名/修改密码）与「认证策略」（本机登录校验、登录拼图验证、会话有效期）。
 - 「更新与服务」整合 `<UpdateCard>` 与 `<RestartCard>`，区分可逆操作（「重启 dsh web」，警示描边）与危险操作（「停止 dsh web」/「退出登录」，红色描边）。
+- 「日志」渲染 `<LogsCard>`，展示本插件结构化事件日志并提供级别/来源/时间范围组合筛选、刷新与「加载更多」。
 - 样式通过 `ensureSettingsStyles()` 幂等注入 `<style id="dsh-wsa-settings-styles">`（全部类名前缀 `.dsh-wsa-`，无外部 CSS 文件），提供 `:hover` / `:active` / `:focus-visible` 与过渡反馈。
 
 标签页样式**不硬编码颜色**，全部走 shell 主题 token——`--dsw-alias-*` / `--dsw-specific-*`（定义于 ui-theme 的 `styles/design-platform.css`，随 `body[data-ds-dark-theme]` 明暗翻转；字面量仅作无主题组合时的浅色回退）。用到的 token：`bg-layer-1`（卡片/激活标签）/ `bg-layer-2`（分段控制器底槽、确认气泡、行内表单与发布说明框）/ `bg-overlay`（开关关闭态）/ `border-l2`/`border-l3`/`label-primary`/`label-secondary`/`label-tertiary`/`button-info-fill`（品牌蓝、开关开启态、`NEW` 挂牌）/ `alias-link`（发布说明与仓库链接）/ `state-error-primary`/`state-success-primary`/`state-warning-primary`（升级待重启联动与重启警示按钮）/ `specific-input-major`（输入框与下拉框），配合 `color-mix()` 派生柔和语义底色与悬停态。
