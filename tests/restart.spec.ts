@@ -1559,6 +1559,22 @@ describe('auth.ts restart route wiring', () => {
     expect(appExit).not.toHaveBeenCalled()
   })
 
+  it('preserves startedAt across a reload that disposes the old effect before re-activating', async () => {
+    const first = fakeAuthContext({ bindHost: '0.0.0.0', appExit: vi.fn() })
+    const startedAt = readRuntimeState().meta?.startedAt
+    expect(startedAt).toBeDefined()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    // Real HMR reload disposes the old fiber first; the effect cleanup clears
+    // both runtime files before the new fiber's apply runs.
+    first.dispose()
+    expect(readRuntimeState().meta).toBeUndefined()
+
+    const second = fakeAuthContext({ bindHost: '0.0.0.0', appExit: vi.fn() })
+    expect(readRuntimeState().meta?.pid).toBe(process.pid)
+    expect(readRuntimeState().meta?.startedAt).toBe(startedAt)
+    second.dispose()
+  })
+
   it('allows an authenticated remote session to read restart status', async () => {
     registerCredentials('admin', 'secret1')
     const { routes } = fakeAuthContext({ bindHost: '0.0.0.0', appExit: vi.fn() })

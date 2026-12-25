@@ -7,6 +7,7 @@
  * a backgrounded instance (including one restarted via `self-respawn`).
  */
 
+import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import {
   existsSync,
@@ -327,6 +328,181 @@ export function readRuntimeState(
     pidFile,
     metaFile,
     logFile,
+  }
+}
+
+/** A live `dsh web` instance whose listener collides with a proposed bind. */
+export interface RunningInstanceConflict {
+  pid: number
+  host: string
+  port: number
+  protocol?: string
+  startedAt?: string
+}
+
+function normalizeHostForConflict(host: string): string {
+  let trimmed = host.trim().toLowerCase()
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) trimmed = trimmed.slice(1, -1)
+  const zoneAt = trimmed.indexOf('%')
+  if (zoneAt !== -1) trimmed = trimmed.slice(0, zoneAt)
+  if (trimmed.includes(':')) {
+    const parsed = URL.parse(`http://[${trimmed}]/`)
+    if (parsed !== null && parsed.hostname.startsWith('[') && parsed.hostname.endsWith(']')) {
+      return parsed.hostname.slice(1, -1)
+    }
+  }
+  return trimmed
+}
+
+const ALL_INTERFACES_HOSTS = new Set(['::', '::0', '*'])
+
+function isIpv6Host(host: string): boolean {
+  return host.includes(':')
+}
+
+/**
+ * Whether two normalized bind hosts can collide on the same port. `::` is
+ * treated as dual-stack (covers IPv4 too); `0.0.0.0` covers IPv4 only, so it
+ * does not conflict with a concrete IPv6 address. Legacy wildcard spellings
+ * `::0` / `*` are treated like `::`.
+ */
+function bindHostsCollide(existingHost: string, desiredHost: string): boolean {
+  if (existingHost === desiredHost) return true
+  if (ALL_INTERFACES_HOSTS.has(existingHost) || ALL_INTERFACES_HOSTS.has(desiredHost)) return true
+  if (existingHost === '0.0.0.0') return !isIpv6Host(desiredHost)
+  if (desiredHost === '0.0.0.0') return !isIpv6Host(existingHost)
+  return false
+}
+
+const STARTED_AT_MEMO_KEY = Symbol.for('dsh-web-startup-auth.runtime-started-at')
+interface StartedAtMemoEntry {
+  pid: number
+  startedAt: string
+}
+
+function startedAtMemo(): Map<string, StartedAtMemoEntry> {
+  const host = globalThis as Record<PropertyKey, unknown>
+  let memo = host[STARTED_AT_MEMO_KEY] as Map<string, StartedAtMemoEntry> | undefined
+  if (memo === undefined) {
+    memo = new Map()
+    host[STARTED_AT_MEMO_KEY] = memo
+  }
+  return memo
+}
+
+function startedAtMemoKey(pid: number, env: NodeJS.ProcessEnv): string {
+  return `${pid}\0${resolveMetaFile(env)}`
+}
+
+let cachedClockTicks: number | undefined
+
+function clockTicksPerSecond(): number {
+  if (cachedClockTicks !== undefined) return cachedClockTicks
+  let ticks = 100
+  try {
+    const parsed = Number(execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8', timeout: 2000 }).trim())
+    if (Number.isInteger(parsed) && parsed > 0) ticks = parsed
+  } catch {
+    // Fall back to the conventional Linux USER_HZ value.
+  }
+  cachedClockTicks = ticks
+  return ticks
+}
+
+/** Best-effort Linux process start time in epoch milliseconds. */
+function linuxProcessStartMs(pid: number): number | undefined {
+  if (process.platform !== 'linux') return undefined
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+    const close = stat.lastIndexOf(')')
+    if (close === -1) return undefined
+    const fields = stat.slice(close + 2).trim().split(/\s+/)
+    const startTicks = Number(fields[19])
+    if (!Number.isFinite(startTicks)) return undefined
+    const bootMatch = /^btime\s+(\d+)/m.exec(readFileSync('/proc/stat', 'utf8'))
+    if (bootMatch === null) return undefined
+    return (Number(bootMatch[1]) + startTicks / clockTicksPerSecond()) * 1000
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Whether the live PID plausibly predates the recorded runtime state. A true
+ * dsh instance was already running when it wrote `startedAt`; a process that
+ * reused the PID started later. Unknown (non-Linux/unreadable) is treated as
+ * plausible so the check stays best-effort.
+ */
+function processPredatesRuntimeRecord(pid: number, startedAt: string): boolean {
+  const metaMs = Date.parse(startedAt)
+  if (Number.isNaN(metaMs)) return true
+  const startMs = linuxProcessStartMs(pid)
+  if (startMs === undefined) return true
+  return startMs <= metaMs + 2000
+}
+
+/**
+ * Resolve the `startedAt` value for a runtime-state write. A process-scoped
+ * memo (on `globalThis`, surviving module re-imports) bridges the gap when
+ * plugin reload disposes the old effect — and its cleanup deletes the state
+ * files — before the new effect runs. A fresh timestamp is used for a new
+ * process or another metadata path; a stale file is never trusted merely
+ * because a recycled PID happens to match.
+ * @param pid - owning process ID (normally `process.pid`).
+ * @param env - environment selecting the runtime state files.
+ * @returns ISO timestamp to persist.
+ */
+export function resolveRuntimeStartedAt(
+  pid: number,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const key = startedAtMemoKey(pid, env)
+  const memo = startedAtMemo()
+  const remembered = memo.get(key)
+  if (remembered !== undefined) {
+    memo.set(key, { pid, startedAt: remembered.startedAt })
+    return remembered.startedAt
+  }
+  const startedAt = new Date().toISOString()
+  memo.set(key, { pid, startedAt })
+  return startedAt
+}
+
+/**
+ * Find a live `dsh web` instance recorded in runtime state that would collide
+ * with a proposed listener bind. Two listeners collide when they use the same
+ * port and their addresses overlap (same host, `::` with anything, or
+ * `0.0.0.0` with any IPv4 host). Entries without a recorded host/port, stale
+ * PIDs, live PIDs that are not dsh processes (PID reuse), port 0
+ * (OS-assigned), and this process's own record are ignored.
+ * @param desired - the host and port the new instance would listen on.
+ * @param env - environment selecting the runtime state files.
+ * @param isAlive - PID liveness probe (injectable for tests).
+ * @param verifyPid - PID-ownership probe (injectable for tests).
+ * @returns the conflicting instance, or `undefined` when startup is safe.
+ */
+export function findRunningInstanceConflict(
+  desired: { host: string; port: number },
+  env: NodeJS.ProcessEnv = process.env,
+  isAlive: (pid: number) => boolean = isProcessAlive,
+  verifyPid: (pid: number) => boolean = isLikelyDshProcess,
+): RunningInstanceConflict | undefined {
+  if (!Number.isInteger(desired.port) || desired.port <= 0) return undefined
+  const state = readRuntimeState(env, isAlive)
+  if (!state.alive || state.pid === undefined || state.pid === process.pid) return undefined
+  if (!verifyPid(state.pid)) return undefined
+  const meta = state.meta
+  if (meta === undefined || meta.host === undefined || meta.port === undefined) return undefined
+  if (meta.port !== desired.port) return undefined
+  if (meta.startedAt !== undefined && !processPredatesRuntimeRecord(state.pid, meta.startedAt)) return undefined
+  const existingHost = normalizeHostForConflict(meta.host)
+  if (!bindHostsCollide(existingHost, normalizeHostForConflict(desired.host))) return undefined
+  return {
+    pid: state.pid,
+    host: existingHost,
+    port: meta.port,
+    ...(meta.protocol !== undefined ? { protocol: meta.protocol } : {}),
+    ...(meta.startedAt !== undefined ? { startedAt: meta.startedAt } : {}),
   }
 }
 

@@ -12,6 +12,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   clearRuntimeStateIfOwner,
+  findRunningInstanceConflict,
   formatRuntimeStatus,
   getRuntimeStatus,
   isLikelyDshProcess,
@@ -19,6 +20,7 @@ import {
   matchesDshCmdline,
   readActiveLogFile,
   readRuntimeState,
+  resolveRuntimeStartedAt,
   RESPAWN_ACTIVE_LOG_ENV,
   resolveLogFile,
   resolveMetaFile,
@@ -232,6 +234,118 @@ describe('runtime-state', () => {
         alive: false,
         stale: false,
       })
+    })
+  })
+
+  const freshMeta = (overrides: Partial<WebRuntimeMeta> = {}): WebRuntimeMeta =>
+    makeMeta({ startedAt: new Date().toISOString(), ...overrides })
+
+  describe('findRunningInstanceConflict', () => {
+    it('reports a live instance on the same host and port', () => {
+      const env = makeEnv(dir)
+      const meta = freshMeta({ pid: 4242, host: '0.0.0.0', port: 3080, protocol: 'http:' })
+      writeRuntimeState(meta, env)
+
+      expect(findRunningInstanceConflict({ host: '0.0.0.0', port: 3080 }, env, () => true, () => true)).toEqual({
+        pid: 4242,
+        host: '0.0.0.0',
+        port: 3080,
+        protocol: 'http:',
+        startedAt: meta.startedAt,
+      })
+    })
+
+    it('treats wildcard binds as conflicting with any host on the same port', () => {
+      const env = makeEnv(dir)
+      writeRuntimeState(freshMeta({ pid: 4242, host: '0.0.0.0', port: 3080 }), env)
+      expect(findRunningInstanceConflict({ host: '127.0.0.1', port: 3080 }, env, () => true, () => true)?.pid).toBe(4242)
+
+      writeRuntimeState(freshMeta({ pid: 4242, host: '127.0.0.1', port: 3080 }), env)
+      expect(findRunningInstanceConflict({ host: '0.0.0.0', port: 3080 }, env, () => true, () => true)?.pid).toBe(4242)
+
+      writeRuntimeState(freshMeta({ pid: 4242, host: '::', port: 3080 }), env)
+      expect(findRunningInstanceConflict({ host: '0.0.0.0', port: 3080 }, env, () => true, () => true)?.pid).toBe(4242)
+    })
+
+    it('normalizes bracketed and non-canonical IPv6 hosts before comparing and reporting', () => {
+      const env = makeEnv(dir)
+      writeRuntimeState(freshMeta({ pid: 4242, host: '[::1]', port: 3080 }), env)
+      const conflict = findRunningInstanceConflict({ host: '::1', port: 3080 }, env, () => true, () => true)
+      expect(conflict?.pid).toBe(4242)
+      expect(conflict?.host).toBe('::1')
+
+      writeRuntimeState(freshMeta({ pid: 4242, host: '0:0:0:0:0:0:0:1', port: 3080 }), env)
+      expect(findRunningInstanceConflict({ host: '::1', port: 3080 }, env, () => true, () => true)?.host).toBe('::1')
+    })
+
+    it('keeps IPv4-only wildcard separate from concrete IPv6 hosts', () => {
+      const env = makeEnv(dir)
+      writeRuntimeState(freshMeta({ pid: 4242, host: '0.0.0.0', port: 3080 }), env)
+      expect(findRunningInstanceConflict({ host: '::1', port: 3080 }, env, () => true, () => true)).toBeUndefined()
+      expect(findRunningInstanceConflict({ host: '::', port: 3080 }, env, () => true, () => true)?.pid).toBe(4242)
+
+      writeRuntimeState(freshMeta({ pid: 4242, host: '::1', port: 3080 }), env)
+      expect(findRunningInstanceConflict({ host: '0.0.0.0', port: 3080 }, env, () => true, () => true)).toBeUndefined()
+    })
+
+    it('ignores a live PID that is not a dsh process (PID reuse)', () => {
+      const env = makeEnv(dir)
+      writeRuntimeState(freshMeta({ pid: 4242, host: '127.0.0.1', port: 3080 }), env)
+      expect(
+        findRunningInstanceConflict({ host: '127.0.0.1', port: 3080 }, env, () => true, () => false),
+      ).toBeUndefined()
+    })
+
+    it('ignores different ports, different concrete hosts, port 0, and stale or incomplete records', () => {
+      const env = makeEnv(dir)
+      writeRuntimeState(freshMeta({ pid: 4242, host: '127.0.0.1', port: 3080 }), env)
+      expect(findRunningInstanceConflict({ host: '127.0.0.1', port: 3081 }, env, () => true, () => true)).toBeUndefined()
+      expect(findRunningInstanceConflict({ host: '192.168.1.5', port: 3080 }, env, () => true, () => true)).toBeUndefined()
+      expect(findRunningInstanceConflict({ host: '127.0.0.1', port: 0 }, env, () => true, () => true)).toBeUndefined()
+      expect(findRunningInstanceConflict({ host: '127.0.0.1', port: 3080 }, env, () => false)).toBeUndefined()
+
+      writeFileSync(resolveMetaFile(env), JSON.stringify({ pid: 4242, startedAt: '2026-12-25T07:00:00.000Z' }), 'utf8')
+      expect(findRunningInstanceConflict({ host: '127.0.0.1', port: 3080 }, env, () => true, () => true)).toBeUndefined()
+    })
+
+    it("ignores this process's own runtime record", () => {
+      const env = makeEnv(dir)
+      writeRuntimeState(freshMeta({ pid: process.pid, host: '127.0.0.1', port: 3080 }), env)
+      expect(findRunningInstanceConflict({ host: '127.0.0.1', port: 3080 }, env, () => true, () => true)).toBeUndefined()
+    })
+  })
+
+  // ── getRuntimeStatus & formatRuntimeStatus ─────────────────────────────────
+
+  describe('resolveRuntimeStartedAt', () => {
+    it('preserves the timestamp across a dispose that cleared the runtime files', () => {
+      const env = makeEnv(dir)
+      const first = resolveRuntimeStartedAt(process.pid, env)
+      expect(Date.parse(first)).not.toBeNaN()
+      writeRuntimeState(makeMeta({ pid: process.pid, startedAt: first }), env)
+      clearRuntimeStateIfOwner(process.pid, env)
+      expect(readRuntimeState(env).meta).toBeUndefined()
+      expect(resolveRuntimeStartedAt(process.pid, env)).toBe(first)
+    })
+
+    it('does not trust a stale file merely because its PID matches (recycled PID)', () => {
+      const env = makeEnv(dir)
+      const fixed = '2026-01-01T00:00:00.000Z'
+      writeRuntimeState(makeMeta({ pid: process.pid, startedAt: fixed }), env)
+
+      const resolved = resolveRuntimeStartedAt(process.pid, env)
+      expect(resolved).not.toBe(fixed)
+      expect(Date.parse(resolved)).not.toBeNaN()
+    })
+
+    it('uses a fresh timestamp for a new PID with no in-process memo', () => {
+      const env = makeEnv(dir)
+      const fixed = '2026-01-01T00:00:00.000Z'
+      writeRuntimeState(makeMeta({ pid: 4242, startedAt: fixed }), env)
+
+      const resolved = resolveRuntimeStartedAt(process.pid, env)
+      expect(resolved).not.toBe(fixed)
+      expect(Date.parse(resolved)).not.toBeNaN()
     })
   })
 

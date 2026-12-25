@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -61,6 +62,7 @@ let savedMetaFile: string | undefined
 let savedLogFile: string | undefined
 let savedActiveLogFile: string | undefined
 const bootRoots: string[] = []
+const fakeDshChildren: ChildProcess[] = []
 
 beforeEach(() => {
   authDir = mkdtempSync(join(tmpdir(), 'dsh-web-startup-'))
@@ -89,7 +91,29 @@ afterEach(() => {
   else process.env[RESPAWN_ACTIVE_LOG_ENV] = savedActiveLogFile
   rmSync(authDir, { recursive: true, force: true })
   for (const root of bootRoots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const child of fakeDshChildren.splice(0)) {
+    try { child.kill('SIGKILL') } catch {}
+  }
 })
+
+/** Spawn a live process whose cmdline looks like a dsh process. */
+function spawnFakeDshProcess(): number {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'dsh'], { stdio: 'ignore' })
+  fakeDshChildren.push(child)
+  const pid = child.pid
+  if (pid === undefined) throw new Error('failed to spawn fake dsh process')
+  if (process.platform !== 'linux') return pid
+  const deadline = Date.now() + 2000
+  while (Date.now() < deadline) {
+    try {
+      if (readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('dsh')) return pid
+    } catch {
+      // /proc entry not ready yet
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5)
+  }
+  throw new Error('fake dsh process did not expose its cmdline')
+}
 
 /**
  * A profile-root-shaped fixture whose boot-path webserver declares the
@@ -134,7 +158,7 @@ function makeFakeContext(baseUrl?: string) {
   return ctx
 }
 
-function runStartup(ctx: ReturnType<typeof makeFakeContext>, args: string[]) {
+function runStartup(ctx: ReturnType<typeof makeFakeContext>, args: string[], stderrLines?: string[]) {
   const originalGet = ctx.get.bind(ctx)
   ;(ctx as unknown as { get: (key: string) => unknown }).get = (key: string) => {
     if (key === 'cmdlineArgs') return { get: () => args }
@@ -143,9 +167,14 @@ function runStartup(ctx: ReturnType<typeof makeFakeContext>, args: string[]) {
   }
   // program.error prints through the cmdline output before routing the
   // CommanderError to appExit; keep the expected usage-error chatter out of
-  // the test log.
+  // the test log unless a test asks to capture it.
   const stderr = process.stderr.write.bind(process.stderr)
-  process.stderr.write = () => true
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    if (stderrLines !== undefined) {
+      stderrLines.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))
+    }
+    return true
+  }) as typeof process.stderr.write
   try {
     apply(ctx)
   } catch (error) {
@@ -310,6 +339,129 @@ describe('remote web-startup', () => {
     runStartup(ctx, ['--host', '127.0.0.1', '--public-url', 'app.example'])
     expect(ctx.exitCodes).toEqual([1])
     expect(ctx.get(WEB_STARTUP_SERVICE)).toBeUndefined()
+  })
+
+  it('reports a live instance on the same bind instead of the raw EADDRINUSE error', () => {
+    const alivePid = spawnFakeDshProcess()
+    const startedAt = new Date().toISOString()
+    writeRuntimeState({
+      pid: alivePid,
+      host: '0.0.0.0',
+      port: 3080,
+      protocol: 'http:',
+      startedAt,
+    })
+    const ctx = makeFakeContext()
+    const stderr: string[] = []
+    const result = runStartup(ctx, ['--host', '0.0.0.0'], stderr)
+    expect(result.error).toBeUndefined()
+    expect(ctx.exitCodes).toEqual([1])
+    expect(ctx.get(WEB_STARTUP_SERVICE)).toBeUndefined()
+    const text = stderr.join('')
+    expect(text).toContain(`PID ${alivePid}`)
+    expect(text).toContain('http://0.0.0.0:3080')
+    expect(text).toContain(`启动于 ${startedAt}`)
+    expect(text).toContain('dsh web stop')
+    expect(text).toContain('dsh web status')
+  })
+
+  it('formats a bracketed legacy IPv6 host once in the hint', () => {
+    const alivePid = spawnFakeDshProcess()
+    writeRuntimeState({
+      pid: alivePid,
+      host: '[::1]',
+      port: 3080,
+      startedAt: new Date().toISOString(),
+    })
+    const ctx = makeFakeContext()
+    const stderr: string[] = []
+    runStartup(ctx, ['--host', '::1'], stderr)
+    expect(ctx.exitCodes).toEqual([1])
+    const text = stderr.join('')
+    expect(text).toContain('http://[::1]:3080')
+    expect(text).not.toContain('[[::1]]')
+  })
+
+  it('treats the default 127.0.0.1:3080 bind as conflicting with a wildcard instance', () => {
+    writeRuntimeState({
+      pid: spawnFakeDshProcess(),
+      host: '0.0.0.0',
+      port: 3080,
+      startedAt: new Date().toISOString(),
+    })
+    const ctx = makeFakeContext()
+    const result = runStartup(ctx, [])
+    expect(result.error).toBeUndefined()
+    expect(ctx.exitCodes).toEqual([1])
+    expect(ctx.get(WEB_STARTUP_SERVICE)).toBeUndefined()
+  })
+
+  it('allows startup on another port, another concrete host, or an OS-assigned port', () => {
+    writeRuntimeState({
+      pid: spawnFakeDshProcess(),
+      host: '127.0.0.1',
+      port: 3080,
+      startedAt: new Date().toISOString(),
+    })
+
+    const otherPort = makeFakeContext()
+    expect(runStartup(otherPort, ['--host', '127.0.0.1', '--port', '8080']).error).toBeUndefined()
+    expect(otherPort.exitCodes).toEqual([])
+    expect(otherPort.get(WEB_STARTUP_SERVICE)).toBeDefined()
+
+    const otherHost = makeFakeContext()
+    expect(runStartup(otherHost, ['--host', '192.168.1.5']).error).toBeUndefined()
+    expect(otherHost.exitCodes).toEqual([])
+    expect(otherHost.get(WEB_STARTUP_SERVICE)).toBeDefined()
+
+    const randomPort = makeFakeContext()
+    expect(runStartup(randomPort, ['--host', '127.0.0.1', '--port', '0']).error).toBeUndefined()
+    expect(randomPort.exitCodes).toEqual([])
+    expect(randomPort.get(WEB_STARTUP_SERVICE)).toBeDefined()
+  })
+
+  it('ignores a stale runtime record whose process is gone', () => {
+    const deadPid = spawnSync(process.execPath, ['-e', '']).pid
+    expect(deadPid).toBeTypeOf('number')
+    writeRuntimeState({
+      pid: deadPid!,
+      host: '127.0.0.1',
+      port: 3080,
+      startedAt: '2026-12-25T07:00:00.000Z',
+    })
+    const ctx = makeFakeContext()
+    expect(runStartup(ctx, ['--host', '127.0.0.1']).error).toBeUndefined()
+    expect(ctx.exitCodes).toEqual([])
+    expect(ctx.get(WEB_STARTUP_SERVICE)).toBeDefined()
+  })
+
+  it('ignores a live dsh-like PID whose process started after the recorded startedAt (PID reuse)', () => {
+    if (process.platform !== 'linux') return
+    writeRuntimeState({
+      pid: spawnFakeDshProcess(),
+      host: '127.0.0.1',
+      port: 3080,
+      startedAt: new Date(Date.now() - 3_600_000).toISOString(),
+    })
+    const ctx = makeFakeContext()
+    expect(runStartup(ctx, ['--host', '127.0.0.1']).error).toBeUndefined()
+    expect(ctx.exitCodes).toEqual([])
+    expect(ctx.get(WEB_STARTUP_SERVICE)).toBeDefined()
+  })
+
+  it('ignores a live PID that does not belong to a dsh process (PID reuse)', () => {
+    if (process.platform !== 'linux') return
+    // The test runner's parent is alive but its cmdline is not dsh.
+    writeRuntimeState({
+      pid: process.ppid,
+      host: '127.0.0.1',
+      port: 3080,
+      startedAt: '2026-12-25T07:00:00.000Z',
+    })
+    const ctx = makeFakeContext()
+    expect(runStartup(ctx, ['--host', '127.0.0.1']).error).toBeUndefined()
+    expect(ctx.exitCodes).toEqual([])
+    expect(ctx.get(WEB_STARTUP_SERVICE)).toBeDefined()
   })
 })
 

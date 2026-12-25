@@ -113,6 +113,43 @@ export declare function clearRuntimeStateIfOwner(ownerPid: number, env?: NodeJS.
  * Prefers the integer PID from `pidFile`, falling back to `meta.pid`.
  */
 export declare function readRuntimeState(env?: NodeJS.ProcessEnv, isAlive?: (pid: number) => boolean): RuntimeStateSnapshot;
+/** A live `dsh web` instance whose listener collides with a proposed bind. */
+export interface RunningInstanceConflict {
+    pid: number;
+    host: string;
+    port: number;
+    protocol?: string;
+    startedAt?: string;
+}
+/**
+ * Resolve the `startedAt` value for a runtime-state write. A process-scoped
+ * memo (on `globalThis`, surviving module re-imports) bridges the gap when
+ * plugin reload disposes the old effect — and its cleanup deletes the state
+ * files — before the new effect runs. A fresh timestamp is used for a new
+ * process or another metadata path; a stale file is never trusted merely
+ * because a recycled PID happens to match.
+ * @param pid - owning process ID (normally `process.pid`).
+ * @param env - environment selecting the runtime state files.
+ * @returns ISO timestamp to persist.
+ */
+export declare function resolveRuntimeStartedAt(pid: number, env?: NodeJS.ProcessEnv): string;
+/**
+ * Find a live `dsh web` instance recorded in runtime state that would collide
+ * with a proposed listener bind. Two listeners collide when they use the same
+ * port and their addresses overlap (same host, `::` with anything, or
+ * `0.0.0.0` with any IPv4 host). Entries without a recorded host/port, stale
+ * PIDs, live PIDs that are not dsh processes (PID reuse), port 0
+ * (OS-assigned), and this process's own record are ignored.
+ * @param desired - the host and port the new instance would listen on.
+ * @param env - environment selecting the runtime state files.
+ * @param isAlive - PID liveness probe (injectable for tests).
+ * @param verifyPid - PID-ownership probe (injectable for tests).
+ * @returns the conflicting instance, or `undefined` when startup is safe.
+ */
+export declare function findRunningInstanceConflict(desired: {
+    host: string;
+    port: number;
+}, env?: NodeJS.ProcessEnv, isAlive?: (pid: number) => boolean, verifyPid?: (pid: number) => boolean): RunningInstanceConflict | undefined;
 /** Compute the structured runtime status for `dsh web status`. */
 export declare function getRuntimeStatus(deps?: RuntimeStatusDeps): RuntimeStatus;
 /** Format a {@link RuntimeStatus} as concise Chinese text for CLI output. */

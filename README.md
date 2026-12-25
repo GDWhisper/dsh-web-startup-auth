@@ -33,6 +33,8 @@
   - `web-server.pid`（`DSH_WEB_PID_FILE` 可覆盖）：纯数字 PID。
   - `web-server.json`（`DSH_WEB_META_FILE` 可覆盖）：`{ pid, host?, port?, protocol?, startedAt, logFile? }`。
   - `web-server.log`（`DSH_WEB_LOG_FILE` 可覆盖）：仅在自重启（`self-respawn`）后台拉起新进程时重定向 stdout/stderr；环境变量 `DSH_WEB_ACTIVE_LOG_FILE` 标记实际生效的日志路径。
+  - **重复启动提示**：启动时会先按生效的监听地址/端口（CLI 参数，缺省默认 `127.0.0.1:3080`）检查运行时状态；若已有存活的 `dsh web` 实例占用了同端口且地址重叠（相同地址；`::` 视为双栈通配，与任意地址冲突；`0.0.0.0` 仅与 IPv4 地址冲突；历史 `::0`/`*` 按通配处理），直接打印包含对方 PID、地址、启动时间以及 `dsh web stop` / `dsh web status` 的提示并以退出码 `1` 结束，而不是在上游 webserver 里抛出原始的 `EADDRINUSE` 堆栈。`--port 0`、已失效的 PID、命中 PID 复用的非 dsh 存活进程、进程启动时间晚于记录 `startedAt` 的 PID 复用（Linux 上按 `/proc/<pid>/stat` 核验，非 Linux 或 `/proc` 不可读时退化为 cmdline 启发式）、缺少 host/port 的旧记录以及自身 PID 不会触发拦截。检测依据运行时状态与 CLI/默认值：profile patch 改写 host/port 时可能漏检或极少数误判；同一 `DSH_HOME` 只保留最近写入的一份运行时状态。
+  - **启动时间稳定**：`startedAt` 在同 PID 重新写入运行时状态时保持不变——包括插件 HMR 卸载/重载（旧 effect 的清理会删除运行时文件，进程内 memo 会在同 PID 重新激活时恢复原启动时间；不会仅凭旧文件里碰巧相同的 PID 沿用陈旧时间），`dsh web status` 显示的是真正的首次启动时间。
 - **远程场景修复**（局域网 HTTP 访问的坑）：
   - `crypto.randomUUID` polyfill —— 非安全上下文下该 API 缺失，会导致所有 RPC 失败。
   - 原生浏览器认证桥接 —— dsh 0.1.2 起（0.3.0 把实现移到 `host/authentication-token`，cookie 协议不变；当前基线 0.3.0-rc.5）上游自带浏览器认证（`dsh-auth-*` 签名 cookie），`/api` 与 `index.html` 一律要求携带、**连回环都不豁免**（本机也得先换 token URL）。本插件为已通过自己认证（`dsh_sid` 会话，或 TCP 对端 + `Host` 双回环的本地请求）的访问者**自动补发该 cookie**：页面导航经一次 200 跳板（meta refresh 回原路径）即带上、登录响应直接下发（不用 3xx：重定向响应里新设的 cookie 不会带给重定向目标，补发会被逐跳重放成 `ERR_TOO_MANY_REDIRECTS`），全程无需接触启动打印的 token URL——「账号/密码 + 可撤销会话」仍是唯一认证入口，上游 cookie 只是通过上游闸门的凭据。

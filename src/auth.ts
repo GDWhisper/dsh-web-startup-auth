@@ -53,6 +53,7 @@ import {
 import {
   clearRuntimeStateIfOwner,
   readActiveLogFile,
+  resolveRuntimeStartedAt,
   writeRuntimeState,
 } from './runtime-state.ts'
 import { LOGIN_PAGE_HTML } from './login-page.ts'
@@ -1881,13 +1882,17 @@ export function apply(ctx: Context, _config: Config): void {
     if (hasAppExit) {
       const protocol = (webServer as { protocol?: unknown }).protocol
       const logFile = readActiveLogFile(process.env)
+      // HMR re-activation disposes the old effect (which clears the runtime
+      // files) before this effect runs in the same process; resolveRuntimeStartedAt
+      // keeps the original start time across that gap.
+      const startedAt = resolveRuntimeStartedAt(process.pid)
       try {
         writeRuntimeState({
           pid: process.pid,
           ...(typeof webServer.host === 'string' ? { host: webServer.host } : {}),
           ...(typeof webServer.port === 'number' ? { port: webServer.port } : {}),
           ...(typeof protocol === 'string' ? { protocol } : {}),
-          startedAt: new Date().toISOString(),
+          startedAt,
           ...(logFile !== undefined ? { logFile } : {}),
         })
       } catch (error) {
