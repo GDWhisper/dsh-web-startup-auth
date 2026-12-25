@@ -87,14 +87,19 @@ function sessionCookie(username: string): string {
 }
 
 let authDir: string
+let savedEventLogFile: string | undefined
 
 beforeEach(() => {
   authDir = mkdtempSync(join(tmpdir(), 'dsh-web-auth-int-'))
   process.env.DSH_WEB_AUTH_FILE = join(authDir, 'web-auth.json')
+  savedEventLogFile = process.env.DSH_WEB_EVENT_LOG_FILE
+  process.env.DSH_WEB_EVENT_LOG_FILE = join(authDir, 'web-auth-events.jsonl')
 })
 
 afterEach(() => {
   delete process.env.DSH_WEB_AUTH_FILE
+  if (savedEventLogFile === undefined) delete process.env.DSH_WEB_EVENT_LOG_FILE
+  else process.env.DSH_WEB_EVENT_LOG_FILE = savedEventLogFile
   rmSync(authDir, { recursive: true, force: true })
 })
 

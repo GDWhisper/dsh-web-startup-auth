@@ -33,11 +33,14 @@ import { MAX_ANSWER_Y, TOLERANCE } from '../src/slider/challenge.ts'
 
 let authFile: string
 let authDir: string
+let savedEventLogFile: string | undefined
 
 beforeEach(() => {
   authDir = mkdtempSync(join(tmpdir(), 'dsh-web-auth-'))
   authFile = join(authDir, 'web-auth.json')
   process.env.DSH_WEB_AUTH_FILE = authFile
+  savedEventLogFile = process.env.DSH_WEB_EVENT_LOG_FILE
+  process.env.DSH_WEB_EVENT_LOG_FILE = join(authDir, 'web-auth-events.jsonl')
   // The limiters are module-global, so without this every test would inherit
   // the failures of the ones before it — and the aggregate counter would trip
   // somewhere in the middle of the file.
@@ -46,6 +49,8 @@ beforeEach(() => {
 
 afterEach(() => {
   delete process.env.DSH_WEB_AUTH_FILE
+  if (savedEventLogFile === undefined) delete process.env.DSH_WEB_EVENT_LOG_FILE
+  else process.env.DSH_WEB_EVENT_LOG_FILE = savedEventLogFile
   rmSync(authDir, { recursive: true, force: true })
 })
 

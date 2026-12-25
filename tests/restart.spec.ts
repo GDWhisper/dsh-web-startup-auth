@@ -1847,6 +1847,7 @@ describe('auth.ts restart route wiring', () => {
   let savedPidFile: string | undefined
   let savedMetaFile: string | undefined
   let savedLogFile: string | undefined
+  let savedEventLogFile: string | undefined
   let savedActiveLogFile: string | undefined
   let disposers: Array<() => void> = []
 
@@ -1858,10 +1859,12 @@ describe('auth.ts restart route wiring', () => {
     savedPidFile = process.env.DSH_WEB_PID_FILE
     savedMetaFile = process.env.DSH_WEB_META_FILE
     savedLogFile = process.env.DSH_WEB_LOG_FILE
+    savedEventLogFile = process.env.DSH_WEB_EVENT_LOG_FILE
     savedActiveLogFile = process.env[RESPAWN_ACTIVE_LOG_ENV]
     process.env.DSH_WEB_PID_FILE = join(authDir, 'web-server.pid')
     process.env.DSH_WEB_META_FILE = join(authDir, 'web-server.json')
     process.env.DSH_WEB_LOG_FILE = join(authDir, 'web-server.log')
+    process.env.DSH_WEB_EVENT_LOG_FILE = join(authDir, 'web-auth-events.jsonl')
     delete process.env[RESPAWN_ACTIVE_LOG_ENV]
     // Never spawn a real respawn helper from the auth wiring suite.
     process.env.DSH_WEB_RESTART_MODE = 'exit'
@@ -1885,6 +1888,8 @@ describe('auth.ts restart route wiring', () => {
     else process.env.DSH_WEB_META_FILE = savedMetaFile
     if (savedLogFile === undefined) delete process.env.DSH_WEB_LOG_FILE
     else process.env.DSH_WEB_LOG_FILE = savedLogFile
+    if (savedEventLogFile === undefined) delete process.env.DSH_WEB_EVENT_LOG_FILE
+    else process.env.DSH_WEB_EVENT_LOG_FILE = savedEventLogFile
     if (savedActiveLogFile === undefined) delete process.env[RESPAWN_ACTIVE_LOG_ENV]
     else process.env[RESPAWN_ACTIVE_LOG_ENV] = savedActiveLogFile
     rmSync(authDir, { recursive: true, force: true })
