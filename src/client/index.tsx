@@ -1,7 +1,7 @@
 /**
  * Auth settings tab, browser half.
  *
- * Registers the "认证" section into the settings panel (`settings.section`
+ * Registers the "远程&认证" section into the settings panel (`settings.section`
  * slot) with two actions: sign out and change password. Both ride the
  * existing `/api/auth/*` endpoints served by the node half (`src/auth.ts`);
  * the tab itself performs no RPC, so it depends only on the `slots` service.
@@ -15,6 +15,7 @@ import type { CSSProperties, ReactElement } from 'react'
 import { useCallback, useEffect, useState } from 'react'
 // Inlined by tsdown (dependency-free constants module shared with the node half).
 import { SESSION_MAX_AGE_CHOICES } from '../session-limits.ts'
+import { readRestartStatus, RestartCard } from './restart-card.tsx'
 
 /**
  * Service required before the section can be registered. The settings
@@ -38,7 +39,7 @@ export const inject = ['slots']
 const SECTION_ID = 'auth'
 
 /** Nav label, and the only DOM-visible identity of our nav row (see installAuthNavIcon). */
-const SECTION_LABEL = '认证'
+const SECTION_LABEL = '远程&认证'
 
 /** Marks a nav row whose glyph was already swapped, so neither React nor the observer loops. */
 const GLYPH_ATTR = 'data-dsh-auth-nav-icon'
@@ -170,6 +171,7 @@ const takePolicyPrefetch = startPrefetch(readPolicy)
 const takeSessionMaxAgePrefetch = startPrefetch(readSessionMaxAge)
 const takeSlideVerificationPrefetch = startPrefetch(readSlideVerification)
 const takeAboutPrefetch = startPrefetch(readAbout)
+const takeRestartStatusPrefetch = startPrefetch(readRestartStatus)
 
 /**
  * The account state behind the tab.
@@ -362,7 +364,7 @@ function swapNavGlyph(): void {
  * The settings shell chooses nav glyphs from a hardcoded if-chain over the
  * section id (`ui-settings-general`'s `navIcon`), and the `settings.section`
  * slot spec carries only `{ id, order, label }` — a registrant cannot ship an
- * icon, so "认证" lands on the fallback gear. Swapping it in the DOM is the
+ * icon, so "远程&认证" lands on the fallback gear. Swapping it in the DOM is the
  * only plugin-side route: the panel unmounts on close, so an observer keeps
  * re-applying on every mount, and a row that stops matching simply keeps the
  * gear (cosmetic failure only, never a broken panel).
@@ -450,7 +452,9 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
   const [oldPassword, setOldPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirm, setConfirm] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [authBusy, setAuthBusy] = useState(false)
+  const [restartBusy, setRestartBusy] = useState(false)
+  const busy = authBusy || restartBusy
   const [notice, setNotice] = useState<Notice | undefined>(undefined)
   const [confirmingSignOut, setConfirmingSignOut] = useState(false)
   /** Which edit form (if any) is expanded; both start collapsed. */
@@ -464,12 +468,12 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
   }, [])
 
   const signOut = useCallback(async () => {
-    setBusy(true)
+    setAuthBusy(true)
     try {
       await fetch('/api/auth/logout', { method: 'POST' })
       window.location.href = '/login'
     } catch {
-      setBusy(false)
+      setAuthBusy(false)
       setConfirmingSignOut(false)
       flash({ kind: 'error', text: '退出失败，请重试', owner: 'account' })
     }
@@ -480,7 +484,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
       flash({ kind: 'error', text: '两次输入的新密码不一致', owner: 'password' })
       return
     }
-    setBusy(true)
+    setAuthBusy(true)
     try {
       const res = await fetch('/api/auth/change-password', {
         method: 'POST',
@@ -499,7 +503,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
     } catch {
       flash({ kind: 'error', text: '修改失败，请重试', owner: 'password' })
     } finally {
-      setBusy(false)
+      setAuthBusy(false)
     }
   }, [oldPassword, newPassword, confirm, flash])
 
@@ -513,7 +517,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
       window.setTimeout(() => { window.location.href = '/login' }, 1200)
       return
     }
-    setBusy(true)
+    setAuthBusy(true)
     try {
       const res = await fetch('/api/auth/policy', {
         method: 'POST',
@@ -543,7 +547,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
     } catch {
       flash({ kind: 'error', text: '修改失败，请重试', owner: 'policy' })
     } finally {
-      setBusy(false)
+      setAuthBusy(false)
     }
   }, [flash, refresh, registered, signedIn, setLoopbackLoginCheck])
 
@@ -560,7 +564,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
       window.setTimeout(() => { window.location.href = '/login' }, 1200)
       return
     }
-    setBusy(true)
+    setAuthBusy(true)
     try {
       const res = await fetch('/api/auth/challenge-policy', {
         method: 'POST',
@@ -581,14 +585,14 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
     } catch {
       flash({ kind: 'error', text: '修改失败，请重试', owner: 'challenge' })
     } finally {
-      setBusy(false)
+      setAuthBusy(false)
     }
   }, [flash, registered, setSlideVerification])
 
   /** Persists the selected session lifetime immediately on change (mirrors
    * the policy toggle: load via hook, save on interaction, flash the outcome). */
   const saveSessionMaxAge = useCallback(async (next: number) => {
-    setBusy(true)
+    setAuthBusy(true)
     try {
       const res = await fetch('/api/auth/session-max-age', {
         method: 'POST',
@@ -605,12 +609,12 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
     } catch {
       flash({ kind: 'error', text: '修改失败，请重试', owner: 'sessionMaxAge' })
     } finally {
-      setBusy(false)
+      setAuthBusy(false)
     }
   }, [flash, setSessionMaxAgeDays])
 
   const changeUsername = useCallback(async () => {
-    setBusy(true)
+    setAuthBusy(true)
     try {
       const res = await fetch('/api/auth/change-username', {
         method: 'POST',
@@ -629,7 +633,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
     } catch {
       flash({ kind: 'error', text: '修改失败，请重试', owner: 'username' })
     } finally {
-      setBusy(false)
+      setAuthBusy(false)
     }
   }, [newUsername, usernamePassword, flash, setUsername])
 
@@ -1096,6 +1100,14 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
           )}
         </section>
       )}
+
+      <RestartCard
+        takePrefetch={takeRestartStatusPrefetch}
+        disabled={authBusy}
+        onBusyChange={setRestartBusy}
+        cardStyle={cardStyle}
+        buttonStyle={buttonStyle}
+      />
 
       {/* Static identity for issue reports: the version is the running server's
           (read from its own package.json), not a build-time copy, and the

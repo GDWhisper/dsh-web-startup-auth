@@ -40,7 +40,8 @@ import type { WebResourceRoute, WebServer, WebRoute, WebUpgradeRoute } from '@de
 import { credentialKey } from '@deepseek-ai/dsh-credentials'
 import { isValidSessionMaxAgeDays, SESSION_MAX_AGE_CHOICES } from './session-limits.ts'
 import { readPluginManifest } from './plugin-manifest.ts'
-import { WEB_STARTUP_SERVICE } from './startup.ts'
+import { WEB_STARTUP_SERVICE, type WebStartupValues } from './startup.ts'
+import { createRestartController, RESTART_STATUS_PATH, RESTART_TRIGGER_PATH } from './restart.ts'
 import { LOGIN_PAGE_HTML } from './login-page.ts'
 import { issueSlider, parseSliderTheme, verifySlider } from './slider/index.ts'
 import {
@@ -1824,6 +1825,43 @@ export function apply(ctx: Context, _config: Config): void {
     }
     await next()
   })
+
+  // ── 4c. Remote restart endpoints (protected by both upstream & web-auth) ──
+  // Registered AFTER wrapping `webServer.register` and deliberately outside
+  // `/api/auth/*` (no `publicAuth`): callers must hold a valid `dsh_sid`
+  // session or satisfy loopback trust (when `requireLoopbackLogin` is off).
+  const restartController = createRestartController({
+    getAppExit: () => (ctx as unknown as { get(key: string): unknown }).get('appExit') as
+      | ((code: number) => void)
+      | undefined,
+    getWebStartup: () => (ctx as unknown as { get(key: string): unknown }).get(WEB_STARTUP_SERVICE) as
+      | WebStartupValues
+      | undefined,
+    getProtocol: () => {
+      const protocol = (webServer as { protocol?: unknown }).protocol
+      return typeof protocol === 'string' ? protocol : undefined
+    },
+    logger: ctx.logger,
+  })
+  ctx.effect(() => {
+    const unregisterStatus = webServer.register({
+      kind: 'exact',
+      path: RESTART_STATUS_PATH,
+      auth: 'required',
+      handler: (req, res) => restartController.handleStatus(req, res),
+    })
+    const unregisterTrigger = webServer.register({
+      kind: 'exact',
+      path: RESTART_TRIGGER_PATH,
+      auth: 'required',
+      handler: (req, res) => restartController.handleRestart(req, res),
+    })
+    return () => {
+      restartController.dispose()
+      unregisterStatus()
+      unregisterTrigger()
+    }
+  }, 'web-auth: remote restart routes')
 
   // ── 5. Provide the auth service ───────────────────────────────────────────
   const service: WebAuthService = {

@@ -73,7 +73,7 @@ auth.ts ──▶ slider/index.ts ──┬──▶ slider/challenge.ts   领�
 
 - 配置项 `slideVerification`（布尔）存在凭据文件里，`getSlideVerification()` / `setSlideVerification()`。
 - **未注册时拒绝开启**：`hasCredentials()` 判的是**文件是否存在**，为了存一个开关而创建该文件会让注册表单永久关闭——第一个管理员再也建不出来。设置页在未注册时提示"需先设置管理员账号才能开启"，点了会引导去 `/login`。
-- 端点 `GET|POST /api/auth/challenge-policy`（需认证），字段 `slideVerification`。前端在设置面板「认证」→**人机验证**卡片里，滑动开关形态与「登录要求」一致；读不到状态时渲染为**未知态**（禁用 + 半透明 + "正在读取设置…"），绝不拿默认值当 OFF。
+- 端点 `GET|POST /api/auth/challenge-policy`（需认证），字段 `slideVerification`。前端在设置面板「远程&认证」→**人机验证**卡片里，滑动开关形态与「登录要求」一致；读不到状态时渲染为**未知态**（禁用 + 半透明 + "正在读取设置…"），绝不拿默认值当 OFF。
 - 卡片文案只有那句**"应网友要求加上了没什么用的防人机验证，有兴趣可以开启试试 XD"**（不附带其他说明小字；只有未注册/读取中才显示各自的提示行）。**别把它改成安全承诺**。
 
 ## 登录页拖拽控件（`src/login-page.ts`）

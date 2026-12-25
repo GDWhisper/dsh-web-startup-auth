@@ -1,10 +1,10 @@
-# 设置面板「认证」标签页（前端插件 + UI 行为）
+# 设置面板「远程&认证」标签页（前端插件 + UI 行为）
 
-> 覆盖：前端插件机制在本项目的落地、slot 注册、导航图标 DOM 替换、暗黑模式 token、后端读的预取与未知态闸门、账号卡四态、插件信息卡（版本/仓库）。通用前端插件知识见 `dsh-plugin-basics.md`。
+> 覆盖：前端插件机制在本项目的落地、slot 注册、导航图标 DOM 替换、暗黑模式 token、后端读的预取与未知态闸门、账号卡四态、服务重启卡、插件信息卡（版本/仓库）。通用前端插件知识见 `dsh-plugin-basics.md`。
 
 ## 机制总览
 
-DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegistry`（`packages/client/modules/src/index.ts`）扫描所有已安装包的 `dsh.client` 声明，组合成 `window.__DSH_BOOT__`，浏览器 loader 按图加载每个包的 `lib/client.js` 并执行其 `apply`。设置面板是 slot 贡献点机制：`ui-settings` 声明 `settings.section` 契约（`packages/client/ui-settings/src/client/contract/slots.ts`），前端插件用 `ctx.slots.inject('settings.section', …)` 注册标签页（参考 `ui-settings-models/src/client/index.ts:118`）。本插件的 `src/client/index.tsx` 即按此注册「认证」标签页。
+DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegistry`（`packages/client/modules/src/index.ts`）扫描所有已安装包的 `dsh.client` 声明，组合成 `window.__DSH_BOOT__`，浏览器 loader 按图加载每个包的 `lib/client.js` 并执行其 `apply`。设置面板是 slot 贡献点机制：`ui-settings` 声明 `settings.section` 契约（`packages/client/ui-settings/src/client/contract/slots.ts`），前端插件用 `ctx.slots.inject('settings.section', …)` 注册标签页（参考 `ui-settings-models/src/client/index.ts:118`）。本插件的 `src/client/index.tsx` 即按此注册「远程&认证」标签页。
 
 要点：
 
@@ -12,7 +12,7 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 - **必须插「包根行」**：`ClientModuleRegistry` 按 loader entry 的 `name`（patch 里 insert 的 `name` 字段）当包名去解析 `package.json` 读 `dsh.client`，所以 `cordis.patch.yml` 里除了 `remote-web-startup`/`web-auth` 两个子路径行，还插了一条 **`- id: dsh-web-startup-auth / name: dsh-web-startup-auth`**（纯包名）。删掉它标签页就不会出现。`src/index.ts` 的空 `apply()` 就是为这个包根行存在的（模仿 `ui-settings` 的 node half）。
 - `lib/client.js` 由 `tsdown`（`tsdown.config.ts`，模仿 harness 的 `clientBundle` preset）打包，格式为 `window.__ModuleLoader__.load({ id, factory })`；`react`/`@deepseek-ai/cordis`/`ui-slots` 保持 external（loader 模块表提供），其余依赖内联。
 - 组件 props 必须匹配 `PropsRuntime<'settings.section'>`（owner share 是 `{ close }`），不能用裸 `SettingsSectionOwnerProps`。
-- 前端插件：单层插件 `inject: ['slots']`（等 slots 服务就绪）直接注册「认证」标签页；标签页调 `/api/auth/*` 走普通 `fetch`，不走 connection RPC。**镜像/持久化侧无需本插件处理**（远程 mirror host 化由 tapIndex 的 `__DSH_TRANSPORT__.ownsHost` hook 承担，见 `native-auth-bridge.md`「浏览器端 scope gate」）。
+- 前端插件：单层插件 `inject: ['slots']`（等 slots 服务就绪）直接注册「远程&认证」标签页；标签页调 `/api/auth/*` 与 `/api/remote/restart*` 走普通 `fetch`，不走 connection RPC。**镜像/持久化侧无需本插件处理**（远程 mirror host 化由 tapIndex 的 `__DSH_TRANSPORT__.ownsHost` hook 承担，见 `native-auth-bridge.md`「浏览器端 scope gate」）。
 - **0.1.2 客户端类型变化**：`@deepseek-ai/dsh-client-runtime` 包（旧 `ClientContext` 来源）已被上游删除，客户端插件直接 `import type { Context } from '@deepseek-ai/cordis'`（cordis 代理在运行时按服务名取属性）；`slots`/`settingsScope` 等 Context 成员的类型合并由消费方的 assembly 包提供，本插件用**窄结构断言**读取（见 `src/client/index.tsx` 注释）而不声明 merge，避免依赖未安装的类型包。
 - 改了 `cordis.patch.yml` 或前端插件后**必须重启 `dsh web`**（patch 按包名缓存、不热加载）。
 
@@ -24,13 +24,13 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 
 ## 标签页的读都必须预取，且读不到时不得拿默认值充数（浏览器实测 2026-09-16）
 
-认证页读五处后端数据——`/api/auth/status`（账号卡）、`/api/auth/policy`（登录要求开关）、`/api/auth/session-max-age`（有效期档位）、`/api/auth/challenge-policy`（拼图验证开关）、`/api/auth/about`（页底插件信息卡）。前四处原本都在**面板挂载时**才发请求，于是出生在 SPA 启动请求波的正中间，要和其余请求抢同源 6 条连接。实测（资源计时）：请求自身只要 4-8ms（stalled 1ms + TTFB 2-5ms）、干净实例最慢的启动请求 74ms，但用户实机（会话/插件/工作区数据量大得多）会看到认证页停在「正在读取登录状态…」**十几秒**——等待不来自请求本身，而来自它排队的时机。
+「远程&认证」页读六处后端数据——`/api/auth/status`（账号卡）、`/api/auth/policy`（登录要求开关）、`/api/auth/session-max-age`（有效期档位）、`/api/auth/challenge-policy`（拼图验证开关）、`/api/remote/restart/status`（服务重启卡）、`/api/auth/about`（页底插件信息卡）。最初四处原本都在**面板挂载时**才发请求，于是出生在 SPA 启动请求波的正中间，要和其余请求抢同源 6 条连接。实测（资源计时）：请求自身只要 4-8ms（stalled 1ms + TTFB 2-5ms）、干净实例最慢的启动请求 74ms，但用户实机（会话/插件/工作区数据量大得多）会看到认证页停在「正在读取登录状态…」**十几秒**——等待不来自请求本身，而来自它排队的时机。
 
 修复分两半：
 
 **① 预取**：`startPrefetch` 通用工具在模块顶层（bundle 初始化执行模块体时）就发起读并缓存（`inflight` + settle 后的 `settled`），交给首个挂载的标签页**一次性消费**（`useState` 惰性初值）。实测这些请求都在 ~433ms 发出、面板打开**不新增请求**、首帧即正确（开关直接是 ON、账号卡直接是「当前登录：admin」）；重挂载与 `refresh()` 一律新发请求（实测关面板再开、翻转开关各新增 1 条），陈旧结果不会被当成当前状态。
 
-**② 未知态不用默认值充数**：policy/session-max-age/challenge-policy 的 state 类型是 `boolean | undefined` / `number | undefined`，**`undefined` = 没读到**：开关此时 `disabled` + 半透明 + 文案「正在读取登录要求…」/「正在读取设置…」，档位显示「正在读取…」。**绝不能拿 `useState` 的默认值（`false` / 14 天）当渲染值**——那会让「实际已打开」的开关显示成关闭（用户实测反馈；本地复现：开关先 OFF 117ms 再 ON，实机则是十几秒），status 侧同理只走 `statusUnknown` / `failed` 两态。about 不是状态判定而是静态元数据：读不到（或读失败）时**整张插件信息卡不渲染**，而不是显示一个服务端可能没在跑的版本号——它没有「未知」的单独文案，因为缺的只是展示，不影响任何操作。
+**② 未知态不用默认值充数**：policy/session-max-age/challenge-policy 的 state 类型是 `boolean | undefined` / `number | undefined`，**`undefined` = 没读到**：开关此时 `disabled` + 半透明 + 文案「正在读取登录要求…」/「正在读取设置…」，档位显示「正在读取…」。**绝不能拿 `useState` 的默认值（`false` / 14 天）当渲染值**——那会让「实际已打开」的开关显示成关闭（用户实测反馈；本地复现：开关先 OFF 117ms 再 ON，实机则是十几秒），status 侧同理只走 `statusUnknown` / `failed` 两态，服务重启卡（`src/client/restart-card.tsx`）同样不假定可重启（未知态显示「正在读取重启状态…」、失败态显示「无法读取重启状态，请重试。」+「重试」按钮，两种状态下按钮均禁用）。about 不是状态判定而是静态元数据：读不到（或读失败）时**整张插件信息卡不渲染**，而不是显示一个服务端可能没在跑的版本号——它没有「未知」的单独文案，因为缺的只是展示，不影响任何操作。
 
 **③ 新增读照抄这套模式**：任何新读（如拼图验证开关、插件信息）都必须是「模块顶层 `startPrefetch` + 首次挂载 `useState` 惰性消费 + 重挂载/刷新重新发请求」，不要退回挂载时请求。
 
@@ -38,11 +38,20 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 
 ## 读不到状态时不得下结论（浏览器实测 2026-09-16）
 
-`session`/`trusted` 在首次 status 应答之前是 `undefined`，而 `signedOut = !signedIn && trusted !== true` 在 `undefined` 时成立——于是刚登录完打开认证页会先渲染「当前未登录，或登录已失效。」+「前往登录」，`username` 还会回落成字面量「管理员」。实测热态只闪现 ~25ms（status 请求 4ms、无缓存问题），但**把 status 请求拦掉后这段错误文案会一直停留**，与"这个浏览器持有有效会话"的事实相反——用户报告的「登录成功后显示未登录、等一会儿才变回我设置的用户」正是这个窗口（"变回"的时刻 = 请求最终成功，或面板被重建）。
+`session`/`trusted` 在首次 status 应答之前是 `undefined`，而 `signedOut = !signedIn && trusted !== true` 在 `undefined` 时成立——于是刚登录完打开「远程&认证」页会先渲染「当前未登录，或登录已失效。」+「前往登录」，`username` 还会回落成字面量「管理员」。实测热态只闪现 ~25ms（status 请求 4ms、无缓存问题），但**把 status 请求拦掉后这段错误文案会一直停留**，与"这个浏览器持有有效会话"的事实相反——用户报告的「登录成功后显示未登录、等一会儿才变回我设置的用户」正是这个窗口（"变回"的时刻 = 请求最终成功，或面板被重建）。
 
 修复（`src/client/index.tsx`）：新增 `statusUnknown`（`failed || session === undefined || trusted === undefined`）——未知态**不渲染身份行、不渲染任何按钮**，只显示「正在读取登录状态…」；新增 `failed`（非 2xx 或网络错）显示「无法读取登录状态，请重新打开此设置页。」，同样不下"未登录"的结论；`setUsername` 改为每次应答**显式赋值**（有值设值、无值清空），避免旧身份残留到新状态。
 
 **观察哨**：以后任何按 status 推断身份/登录态的新 UI 都必须先过 `statusUnknown` 这道闸。
+
+## 服务重启卡片（`src/client/restart-card.tsx`）
+
+「服务重启」卡位于插件信息卡上方，调 `GET /api/remote/restart/status` 与 `POST /api/remote/restart`（接口安全语义见 `auth-mechanics.md`「路由保护顺序」与「覆盖范围」）。
+
+- **预取与状态态**：模块顶层 `startPrefetch(readRestartStatus)` → `takeRestartStatusPrefetch` 一次性消费；组件区分四态——未知态（「正在读取重启状态…」，按钮禁用）、失败态（「无法读取重启状态，请重试。」+「重试」按钮）、不支持态（按后端 `reason` 渲染：`missing_app_exit` / `random_port`（`--port 0`）/ `invalid_exit_code`，按钮禁用）、可用态（显示当前模式文案：`self-respawn` 自重启，或带退出码的 `exit` 托管模式）。
+- **锚定确认弹窗**：点击「重启 dsh web」在按钮下方打开 `role="alertdialog"` 气泡弹窗（非原生 `confirm`），提示「重启期间连接会短暂中断，恢复后页面将自动刷新。」，含「取消」与「确认重启」。
+- **触发与恢复轮询**：确认后发 `POST /api/remote/restart`（`content-type: application/json`，body `{}`）。收到 `202`（或带 `bootId` 的 `409`）即通过 `onBusyChange(true)` 持有整个标签页的 busy 锁（`authBusy || restartBusy`），等 `1500ms` 后每 `1000ms` 轮询 `/api/remote/restart/status`（单次超时 `2500ms`，总窗口 `45s`）；一旦观测到离线（网络错 / `502` / `503` / `504` / 未确认的 `401`）后恢复 `200`、或 `bootId` 改变、或收到 `web-auth` 自身的 JSON `401`（`content-type` 媒体类型为 `application/json` 且 `{ error: 'unauthorized' }`），立即 `window.location.reload()`。未确认的 `401`（例如 `dsh 0.3.0-rc.2` 新进程启动空窗期内上游返回的纯文本 `unauthorized`）只置位离线标记并继续轮询，不提前刷新。超出 `45s` 释放锁并提示检查终端或服务管理器。
+- **已知初始重启中**：若首次读取到的 `restarting` 已为 `true`，直接进入恢复轮询。
 
 ## 插件信息卡（版本 + 仓库，2026-12-11）
 
@@ -64,7 +73,7 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 
 ## 暗黑模式（issue #25）
 
-标签页样式**不硬编码颜色**，全部走 shell 主题 token——`--dsw-alias-*` / `--dsw-specific-*`（定义于 ui-theme 的 `styles/design-platform.css`，随 `body[data-ds-dark-theme]` 明暗翻转；字面量仅作无主题组合时的浅色回退）。用到的 token：`bg-layer-1`（卡片）/ `bg-overlay`（开关关闭态）/ `border-l2`/`border-l3`/`label-primary`/`label-secondary`/`label-tertiary`/`button-info-fill`（品牌蓝，明 deepseek-500 暗 400）/`alias-link`（插件信息卡的仓库链接，明 deepseek-500 暗 400）/`state-error-primary`/`state-success-primary`/`specific-input-major`（输入框）/`specific-menu`（退出确认浮层）。
+标签页样式**不硬编码颜色**，全部走 shell 主题 token——`--dsw-alias-*` / `--dsw-specific-*`（定义于 ui-theme 的 `styles/design-platform.css`，随 `body[data-ds-dark-theme]` 明暗翻转；字面量仅作无主题组合时的浅色回退）。用到的 token：`bg-layer-1`（卡片）/ `bg-layer-2`（服务重启确认弹窗）/ `bg-overlay`（开关关闭态）/ `border-l2`/`border-l3`/`label-primary`/`label-secondary`/`label-tertiary`/`button-info-fill`（品牌蓝，明 deepseek-500 暗 400）/`alias-link`（插件信息卡的仓库链接，明 deepseek-500 暗 400）/`state-error-primary`/`state-success-primary`/`specific-input-major`（输入框）/`specific-menu`（退出确认浮层）。
 
 **观察哨**：上游若改名/删除这些 token 或把 token 挪进 shadow DOM（继承断掉则回退生效、暗色失效），需跟着调；验证方式可参照 ui-theme 的 token 表在静态 harness 里渲染 `AuthSection` 对比明暗两态。
 

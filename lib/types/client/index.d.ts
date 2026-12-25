@@ -1,7 +1,7 @@
 /**
  * Auth settings tab, browser half.
  *
- * Registers the "认证" section into the settings panel (`settings.section`
+ * Registers the "远程&认证" section into the settings panel (`settings.section`
  * slot) with two actions: sign out and change password. Both ride the
  * existing `/api/auth/*` endpoints served by the node half (`src/auth.ts`);
  * the tab itself performs no RPC, so it depends only on the `slots` service.

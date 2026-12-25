@@ -11,7 +11,7 @@
 1. **`remote-web-startup`**：行为与原版一致，只是**放开 `--host` 值域**——通配 `0.0.0.0`/`::`（上游 0.2.1 起硬拒，由我们原地拓宽 schema 恢复）与任意具体 IPv4/IPv6 字面量（#35，上游 webserver 的 `host` schema 原地拓宽，见 `ipv6-bind.md`），并提供 `--public-url`/`--tls-cert`/`--tls-key` 官方新能力透传（0.2.1+，0.2.0 线明确报错拒绝）。安全责任转移到 auth 插件。
 2. **`web-auth`**：强制远程访问者登录——登录/注册页（`/login`）+ 签名会话 cookie + 全部 `/api` 路由保护（`/api/auth/*` 除外）。免认证的只有**真正的回环请求**（见 `auth-mechanics.md`「信任判定」），与启动参数无关。**dsh 0.1.2 起**上游自带浏览器认证且回环不豁免，本插件额外做「原生 cookie 补签」桥接（见 `native-auth-bridge.md`）——0.1.1 时代的「Host/Origin 回环改写」已随上游删除 `PRIVILEGED_METHODS` 而移除。
 3. **`auth-reset` 子命令**：`dsh --profile web auth-reset [--password <pwd>] [--username <name>]`，重设管理员密码和/或修改用户名并**轮换签名密钥**（所有已发会话 cookie 立即失效）——忘记密码、忘记用户名、修复含控制字符用户名的恢复路径。只给 `--username` 时密码保持不变；都不给时交互式输入新密码（历史行为）。
-4. **设置面板「认证」标签页**：前端插件通过 `ctx.slots.inject('settings.section', …)` 注册，提供退出登录（调 `/api/auth/logout`）、修改用户名与修改密码（分别调 `/api/auth/change-username` / `/api/auth/change-password`，服务端校验当前密码后轮换密钥并重签当前会话）、会话有效期档位选择（调 `/api/auth/session-max-age`，下拉即选即存），以及页底**「插件信息」卡**（版本 + GitHub 图标/名称形式的仓库入口，读 `/api/auth/about`，值来自服务端自身的 `package.json`，见 `settings-section.md`「插件信息卡」）。详见 `settings-section.md`。
+4. **设置面板「远程&认证」标签页**：前端插件通过 `ctx.slots.inject('settings.section', …)` 注册，提供退出登录（调 `/api/auth/logout`）、修改用户名与修改密码（分别调 `/api/auth/change-username` / `/api/auth/change-password`，服务端校验当前密码后轮换密钥并重签当前会话）、会话有效期档位选择（调 `/api/auth/session-max-age`，下拉即选即存），以及页底**「插件信息」卡**（版本 + GitHub 图标/名称形式的仓库入口，读 `/api/auth/about`，值来自服务端自身的 `package.json`，见 `settings-section.md`「插件信息卡」）。详见 `settings-section.md`。
 
 ## 核心代码路径
 
@@ -26,7 +26,7 @@
 | `src/challenge-store.ts` | 一次性挑战表（工厂；TTL/上限/取即删），滑块签发与校验共用 |
 | `src/session-limits.ts` | 会话有效期档位常量（`SESSION_MAX_AGE_CHOICES` / `DEFAULT_SESSION_MAX_AGE_DAYS` / `isValidSessionMaxAgeDays`）——node 半与 browser 半共享，必须保持零依赖 |
 | `src/login-page.ts` | 自包含登录/注册页 HTML（黑白蓝风格 + brand wordmark SVG + 人机验证控件） |
-| `src/client/index.tsx` | **前端插件**：向设置面板 `settings.section` 注册「认证」标签页（退出登录 + 修改用户名 + 修改密码 + 会话有效期 + 人机验证开关 UI + 页底插件信息卡），打包为 `lib/client.js` |
+| `src/client/index.tsx` | **前端插件**：向设置面板 `settings.section` 注册「远程&认证」标签页（退出登录 + 修改用户名 + 修改密码 + 会话有效期 + 人机验证开关 UI + 页底插件信息卡），打包为 `lib/client.js` |
 | `tsdown.config.ts` | 前端插件打包配置（`window.__ModuleLoader__.load` 格式、external 列表） |
 | `src/index.ts` | 仅类型导出（`WebStartupValues`、`AuthConfig`、`WebAuthService`） |
 | `cordis.patch.yml` | bundle patch：禁用 `web-startup`、insert 三个插件（含包根行 `dsh-web-startup-auth`，客户端扫描必需）、`connection` 注入 `[webServer, webStartup, webAuth]`（`webAuth` 是排序红线——auth 必须先于 connection 注册 API 路由激活；`webStartup` 是表达式访问的服务；`webServer` 是第三方 `connection.rpc.handle` 消费方必需，见 `docs/agent/ipv6-bind.md`「connection 行注入」）+ `trustedHosts: !!js ctx.webStartup.trustedHosts`（两时代通用的官方消费路径，LAN/IPv6 权威由本插件 startup 富化） |
