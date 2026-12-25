@@ -1,10 +1,11 @@
 /**
- * Server restart card for the settings panel ("远程&认证" tab).
+ * Server control card for the settings panel ("远程&认证" tab).
  *
- * Talks to `/api/remote/restart/status` (GET) and `/api/remote/restart` (POST)
- * using same-origin cookies. Initial status is prefetched at bundle load by
- * `src/client/index.tsx` and handed in once on mount so the card follows the
- * same prefetch + unknown-state rules as every other setting on the tab.
+ * Talks to `/api/remote/restart/status` (GET), `/api/remote/restart` (POST),
+ * and `/api/remote/stop` (POST) using same-origin cookies. Initial status is
+ * prefetched at bundle load by `src/client/index.tsx` and handed in once on
+ * mount so the card follows the same prefetch + unknown-state rules as every
+ * other setting on the tab.
  */
 import type { CSSProperties, ReactElement } from 'react';
 /** Restart execution mode reported by `/api/remote/restart/status`. */
@@ -18,6 +19,8 @@ export type RestartStatusBody = {
     exitCode?: number;
     reason?: RestartUnsupportedReason;
     restarting: boolean;
+    stopping?: boolean;
+    canStop?: boolean;
     bootId: string;
 };
 /** One status read: the parsed answer, or a failure that leaves it unknown. */
@@ -57,7 +60,8 @@ export type RestartCardProps = {
     buttonStyle: CSSProperties;
 };
 /**
- * Renders the "服务重启" card with pre-flight status awareness, anchored
- * confirmation popover, and bounded recovery polling until the server returns.
+ * Renders the "服务控制" card with pre-flight status awareness, anchored
+ * confirmation popovers for restart and stop, and bounded recovery polling
+ * until the server returns after a restart.
  */
 export declare function RestartCard({ takePrefetch, disabled, onBusyChange, cardStyle, buttonStyle, }: RestartCardProps): ReactElement;

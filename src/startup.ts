@@ -35,6 +35,7 @@ import { createInterface } from 'node:readline'
 import type { Context } from '@deepseek-ai/cordis'
 import { parseCmdline } from '@deepseek-ai/dsh-cmdline'
 import { hasCredentials, updateCredentials, normalizeUsername, MIN_PASSWORD_LENGTH } from './credential-store.ts'
+import { formatRuntimeStatus, getRuntimeStatus, stopRuntimeProcess } from './runtime-state.ts'
 import {
   ensureIpv6BindSupport,
   lanHosts,
@@ -164,6 +165,8 @@ Examples:
                                              advertise a prefix-stripping proxy entry (dsh >= 0.2.1)
   dsh --profile web auth-reset               reset the web-auth password (invalidates all sessions)
   dsh --profile web auth-reset --username alice   change the administrator username (invalidates all sessions)
+  dsh --profile web status [--json]          show the running dsh web status
+  dsh --profile web stop [--force]           stop the running dsh web instance
 `)
 }
 
@@ -363,6 +366,42 @@ export function apply(ctx: Context): void {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         process.stderr.write(`错误: ${message}\n`)
+        exit?.(1)
+      }
+    })
+
+  program
+    .command('status')
+    .description('查看当前 dsh web 服务运行状态')
+    .option('--json', '以 JSON 格式输出')
+    .action((options: { json?: boolean }) => {
+      const exit = ctx.get('appExit')
+      const status = getRuntimeStatus()
+      if (options.json) {
+        console.log(JSON.stringify(status, null, 2))
+      } else {
+        console.log(formatRuntimeStatus(status))
+      }
+      exit?.(status.running ? 0 : 1)
+    })
+
+  program
+    .command('stop')
+    .description('停止当前正在运行的 dsh web 服务')
+    .option('--force', 'SIGTERM 超时后发送 SIGKILL 强制停止')
+    .action(async (options: { force?: boolean }) => {
+      const exit = ctx.get('appExit')
+      try {
+        const result = await stopRuntimeProcess({ force: options.force === true })
+        if (result.ok) {
+          console.log(result.message)
+        } else {
+          console.error(result.message)
+        }
+        exit?.(result.ok ? 0 : 1)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        console.error(`错误: ${message}`)
         exit?.(1)
       }
     })

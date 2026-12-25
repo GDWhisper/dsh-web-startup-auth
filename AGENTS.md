@@ -11,8 +11,8 @@ dsh 插件 `dsh-web-startup-auth` 的入场指南。
 - 这是一个 **dsh 插件包（bundle）**：**替换** dsh 原生的 Web 启动器 + 加一层登录认证，让 `dsh web --host 0.0.0.0` 可以安全地暴露到局域网/非回环接口。
 - 三个插件入口（`package.json` 的 `exports` 子路径分别暴露）：
   - `dsh-web-startup-auth/startup` → 插件 id `remote-web-startup`（`src/startup.ts`）：与原版 `@deepseek-ai/dsh-web-app/startup` 的区别是**不拒绝 `--host 0.0.0.0`**、支持 `--host ::` 等任意 IP 字面量（#35：原地拓宽上游 webserver 的 host schema，见 `docs/agent/ipv6-bind.md`），提供同名 `webStartup` 服务；`trustedHosts` 携带**完整围栏权威表**（`--trusted-host` 值 + 绑定推导的 LAN/IPv6 权威，`connection` 行经官方 `!!js ctx.webStartup.trustedHosts` 表达式消费）；`--public-url`、`--tls-cert`/`--tls-key` 透传给 0.2.1 行的 webStartup 消费方（rc.2 上清晰报错而非静默忽略）。
-  - `dsh-web-startup-auth/auth` → 插件 id `web-auth`（`src/auth.ts`）：登录/注册页、会话 cookie、`/api` 路由保护（双层：注册包装默认拒绝 + 上游官方 `connection/request` waterfall 权威闸门，`docs/agent/auth-mechanics.md`「路由保护顺序」；宿主显式声明 `auth: 'anonymous'` 的 handler/upgrade 路由不套包装层门禁，凭据由路由自校验，#62）、原生浏览器认证 cookie 补签（0.1.2 上游的 `dsh-auth-*` 签名 cookie）、**可选滑块拼图验证**（`src/slider/`，默认关闭，装饰性——见 `docs/agent/human-verification.md`）、**双模式远程重启控制器**（`src/restart.ts`，注册 `GET /api/remote/restart/status` 与 `POST /api/remote/restart`，放在 `/api/auth/*` 之外，受上游 `auth: 'required'` + `protect` 双重保护——在 dsh 0.3.0 上上游先校验原生 `dsh-auth-*` cookie，本机浏览器访问 `/` 时已补签可免登录调用，未持该 cookie 的裸回环请求如直接 `curl` 会先被上游拒 `401`；POST 另验 `Content-Type: application/json` 与同源 `Origin` / `Sec-Fetch-Site`；由 `DSH_WEB_RESTART_MODE` / `DSH_WEB_RESTART_EXIT_CODE` 控制，`self-respawn` 下 `--port 0` 检测基于 CLI `--port 0`，profile patch 设 `webserver.config.port: 0` 不会被检测）、`webAuth` 服务。
-  - `dsh-web-startup-auth/client` → 前端插件（`src/client/index.tsx`，产物 `lib/client.js`）：向 DSH 设置面板 `settings.section` slot 注册「远程&认证」标签页（退出登录 + 修改用户名 + 修改密码 + 会话有效期 + 拼图验证开关 + 服务重启卡片 `src/client/restart-card.tsx` + 页底「插件信息」的版本与 GitHub 仓库入口（图标+名称，不显示明文地址），后者读 `/api/auth/about`，由 `src/plugin-manifest.ts` 从服务端自身的 `package.json` 取值）。
+  - `dsh-web-startup-auth/auth` → 插件 id `web-auth`（`src/auth.ts`）：登录/注册页、会话 cookie、`/api` 路由保护（双层：注册包装默认拒绝 + 上游官方 `connection/request` waterfall 权威闸门，`docs/agent/auth-mechanics.md`「路由保护顺序」；宿主显式声明 `auth: 'anonymous'` 的 handler/upgrade 路由不套包装层门禁，凭据由路由自校验，#62）、原生浏览器认证 cookie 补签（0.1.2 上游的 `dsh-auth-*` 签名 cookie）、**可选滑块拼图验证**（`src/slider/`，默认关闭，装饰性——见 `docs/agent/human-verification.md`）、**双模式远程重启与停止控制器**（`src/restart.ts`，注册 `GET /api/remote/restart/status`、`POST /api/remote/restart` 与 `POST /api/remote/stop`，放在 `/api/auth/*` 之外，受上游 `auth: 'required'` + `protect` 双重保护——在 dsh 0.3.0 上上游先校验原生 `dsh-auth-*` cookie，本机浏览器访问 `/` 时已补签可免登录调用，未持该 cookie 的裸回环请求如直接 `curl` 会先被上游拒 `401`；POST 另验 `Content-Type: application/json` 与同源 `Origin` / `Sec-Fetch-Site`；重启与停止互斥返回 `409 already_restarting` / `already_stopping`；停止即使 `--port 0` 或 `exit` 模式也以退出码 `0` 退出；由 `DSH_WEB_RESTART_MODE` / `DSH_WEB_RESTART_EXIT_CODE` 控制，`self-respawn` 后台拉起新进程时将 stdout/stderr 重定向到 `web-server.log`（`DSH_WEB_LOG_FILE`，子进程带 `DSH_WEB_ACTIVE_LOG_FILE`），`--port 0` 检测基于 CLI `--port 0`，profile patch 设 `webserver.config.port: 0` 不会被检测）及运行时状态持久化（`src/runtime-state.ts`：`$DSH_HOME/web-server.pid` 与 `web-server.json`，可由 `DSH_WEB_PID_FILE` / `DSH_WEB_META_FILE` 覆盖，仅在存在 `appExit` 时写入并在退出时按归属 PID 清理）、`webAuth` 服务。
+  - `dsh-web-startup-auth/client` → 前端插件（`src/client/index.tsx`，产物 `lib/client.js`）：向 DSH 设置面板 `settings.section` slot 注册「远程&认证」标签页（退出登录 + 修改用户名 + 修改密码 + 会话有效期 + 拼图验证开关 + 服务控制卡片 `src/client/restart-card.tsx`（含「重启 dsh web」与「停止 dsh web」）+ 页底「插件信息」的版本与 GitHub 仓库入口（图标+名称，不显示明文地址），后者读 `/api/auth/about`，由 `src/plugin-manifest.ts` 从服务端自身的 `package.json` 取值）。
 - 构建流水线：`src/*.ts` → `tsc` → `lib/*.js`，前端插件额外 `tsdown` → `lib/client.js`（**必须 `npm run build` 后插件才能加载**，`exports` 指向 `lib/`）。`build` 会先清空 `lib/`——它**是入库的**，`tsc` 不会删除孤儿产物，不清理的话删掉一个源文件后旧产物仍会随 `npm pack` 发布。
 - 母体（原版 web-app bundle）在 `~/coding/research/deepseek-harness/packages/bundle/web-app/`（作者本机路径，见上方「路径约定」），涉及对比/移植时先对照它。
 
@@ -29,6 +29,8 @@ dsh web --host 0.0.0.0             # 启动（改 patch 或前端插件后必须
 dsh web --host :: --port 8080      # 纯 IPv6 网络：:: 在 Linux 默认双栈，IPv4 也能连
 dsh --profile web --dump-config    # 打印组合后的插件树（排查 patch 是否生效）
 dsh --profile web auth-reset [--password <pwd>] [--username <name>]   # 重设密码/用户名并轮换密钥（忘记密码的恢复路径；未注册时会报错，首次建号只能走 /login 注册表单）
+dsh web status [--json]            # 查看运行状态（运行中退出码 0，否则 1；--profile web 等效）
+dsh web stop [--force]             # 发送 SIGTERM 停止（默认等 8s，--force 超时后 SIGKILL；--profile web 等效）
 ```
 
 卸载：`dsh plugin --profile web remove dsh-web-startup-auth`。
@@ -67,7 +69,7 @@ dsh --profile web auth-reset [--password <pwd>] [--username <name>]   # 重设�
 | 改 `--host` 通配/IPv6 绑定、webserver host schema 拓宽、`connection` 的 trustedHosts、`--public-url`/TLS 门禁 | `docs/agent/ipv6-bind.md`（含升级观察哨） |
 | 改原生 cookie 补签、`__DSH_TRANSPORT__` hook、升级 dsh 后的适配 | `docs/agent/native-auth-bridge.md`（升级先看 `docs/upgrade-dsh-0.2.0-playbook.md` / `docs/upgrade-dsh-0.1.7-playbook.md` / `docs/upgrade-dsh-0.1.5-playbook.md` / `docs/upgrade-dsh-0.1.2-playbook.md` 的观察哨，第一步 diff `browser-auth.ts` 与 `connection/src/index.ts` 的 `connection/request`——waterfall 闸门耦合点） |
 | 正式版发布前确认插件是否还活着 | `docs/upgrade-dsh-0.1.7-playbook.md`（0.1.7-rc.1 三层验证：静态 diff + 构建探针 + 隔离实例实机 + 已发布产物复核；P1 `/oauth/callback`、P2 `$DSH_HOME` **已随 v0.1.11 修复**）；0.2.0-rc.1 复审沿用同一方法论，见 `docs/upgrade-dsh-0.2.0-playbook.md` |
-| 改设置面板「远程&认证」标签页、slot 注册、服务重启卡片、导航图标、暗黑模式、预取与状态未知态 | `docs/agent/settings-section.md` |
+| 改设置面板「远程&认证」标签页、slot 注册、服务控制卡片、导航图标、暗黑模式、预取与状态未知态 | `docs/agent/settings-section.md` |
 | 处理 Renovate 依赖更新 PR | `docs/agent/renovate.md` |
 | 发版 | `docs/release-guide.md` |
 

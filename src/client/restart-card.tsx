@@ -1,10 +1,11 @@
 /**
- * Server restart card for the settings panel ("远程&认证" tab).
+ * Server control card for the settings panel ("远程&认证" tab).
  *
- * Talks to `/api/remote/restart/status` (GET) and `/api/remote/restart` (POST)
- * using same-origin cookies. Initial status is prefetched at bundle load by
- * `src/client/index.tsx` and handed in once on mount so the card follows the
- * same prefetch + unknown-state rules as every other setting on the tab.
+ * Talks to `/api/remote/restart/status` (GET), `/api/remote/restart` (POST),
+ * and `/api/remote/stop` (POST) using same-origin cookies. Initial status is
+ * prefetched at bundle load by `src/client/index.tsx` and handed in once on
+ * mount so the card follows the same prefetch + unknown-state rules as every
+ * other setting on the tab.
  */
 
 import type { CSSProperties, ReactElement } from 'react'
@@ -23,6 +24,8 @@ export type RestartStatusBody = {
   exitCode?: number
   reason?: RestartUnsupportedReason
   restarting: boolean
+  stopping?: boolean
+  canStop?: boolean
   bootId: string
 }
 
@@ -49,6 +52,8 @@ const POLL_TIMEOUT_MS = 45_000
 const REQUESTING_TEXT = '正在发送重启请求…'
 const WAITING_TEXT = '正在重启 dsh web，等待服务恢复…'
 const TIMEOUT_TEXT = '重启后 45 秒内未检测到服务恢复，请检查运行终端或服务管理器。'
+const STOPPING_TEXT = '正在发送停止请求…'
+const STOPPED_TEXT = 'dsh web 已停止，如需再次使用请从终端或服务管理器重新启动。'
 
 const UNSUPPORTED_REASON_TEXT: Record<RestartUnsupportedReason, string> = {
   missing_app_exit: '当前宿主不支持退出重启。',
@@ -71,12 +76,16 @@ function parseRestartStatus(raw: unknown): RestartStatusBody | undefined {
     ? data.exitCode
     : undefined
   const reason = isUnsupportedReason(data.reason) ? data.reason : undefined
+  const stopping = typeof data.stopping === 'boolean' ? data.stopping : undefined
+  const canStop = typeof data.canStop === 'boolean' ? data.canStop : undefined
   return {
     supported: data.supported,
     mode: data.mode,
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(reason !== undefined ? { reason } : {}),
     restarting: data.restarting,
+    ...(stopping !== undefined ? { stopping } : {}),
+    ...(canStop !== undefined ? { canStop } : {}),
     bootId: data.bootId,
   }
 }
@@ -139,9 +148,16 @@ function describeUnsupported(reason: RestartUnsupportedReason | undefined): stri
   return '当前运行环境不支持重启。'
 }
 
+function describeStopUnsupported(reason: RestartUnsupportedReason | undefined): string {
+  if (reason === 'missing_app_exit') {
+    return '当前宿主不支持停止服务。'
+  }
+  return '当前运行环境不支持停止服务。'
+}
+
 function describeMode(status: RestartStatusBody): string {
   if (status.mode === 'self-respawn') {
-    return '自重启模式：退出后自动重新启动进程。'
+    return '自重启模式：退出后自动在后台重新启动（日志写入 web-server.log，可用 dsh web status / stop 管理）。'
   }
   if (typeof status.exitCode === 'number') {
     return `托管模式：以退出码 ${status.exitCode} 退出，等待外部管理器拉起。`
@@ -172,9 +188,38 @@ export type RestartCardProps = {
   buttonStyle: CSSProperties
 }
 
+type ConfirmAction = null | 'restart' | 'stop'
+
+const POPOVER_STYLE: CSSProperties = {
+  position: 'absolute',
+  top: 'calc(100% + 10px)',
+  left: 0,
+  zIndex: 10,
+  minWidth: 260,
+  maxWidth: 'min(300px, calc(100vw - 48px))',
+  padding: '12px 14px',
+  background: 'var(--dsw-alias-bg-layer-2, #ffffff)',
+  border: '1px solid var(--dsw-alias-border-l3, #e5e5e5)',
+  borderRadius: 8,
+  boxShadow: '0 4px 12px rgba(0, 0, 0, 0.12)',
+}
+
+const POPOVER_ARROW_STYLE: CSSProperties = {
+  position: 'absolute',
+  top: -6,
+  left: 28,
+  width: 10,
+  height: 10,
+  background: 'var(--dsw-alias-bg-layer-2, #ffffff)',
+  borderLeft: '1px solid var(--dsw-alias-border-l3, #e5e5e5)',
+  borderTop: '1px solid var(--dsw-alias-border-l3, #e5e5e5)',
+  transform: 'rotate(45deg)',
+}
+
 /**
- * Renders the "服务重启" card with pre-flight status awareness, anchored
- * confirmation popover, and bounded recovery polling until the server returns.
+ * Renders the "服务控制" card with pre-flight status awareness, anchored
+ * confirmation popovers for restart and stop, and bounded recovery polling
+ * until the server returns after a restart.
  */
 export function RestartCard({
   takePrefetch,
@@ -193,9 +238,11 @@ export function RestartCard({
   const [statusFailed, setStatusFailed] = useState(initialFailed)
   const [statusLoading, setStatusLoading] = useState(prefetch.settled === undefined)
   const [statusNonce, setStatusNonce] = useState(0)
-  const [confirming, setConfirming] = useState(false)
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null)
   const [requesting, setRequesting] = useState(false)
   const [polling, setPolling] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  const [stopped, setStopped] = useState(initialBody?.stopping === true)
   const [notice, setNotice] = useState<RestartNotice | undefined>(undefined)
 
   const mountedRef = useRef(true)
@@ -226,12 +273,24 @@ export function RestartCard({
     }
   }, [])
 
+  const enterStopped = useCallback(() => {
+    cleanupPolling()
+    setConfirmAction(null)
+    setRequesting(false)
+    setPolling(false)
+    setStopping(false)
+    setStopped(true)
+    setNotice(undefined)
+    onBusyChange(true)
+  }, [cleanupPolling, onBusyChange])
+
   const startPolling = useCallback((initialBootId: string | undefined) => {
     if (pollingActiveRef.current || !mountedRef.current) return
     pollingActiveRef.current = true
     pollTimedOutRef.current = false
-    setConfirming(false)
+    setConfirmAction(null)
     setRequesting(false)
+    setStopping(false)
     setPolling(true)
     setNotice(undefined)
     onBusyChange(true)
@@ -344,10 +403,14 @@ export function RestartCard({
   }, [cleanupPolling, onBusyChange])
 
   useEffect(() => {
+    if (initialBody?.stopping === true) {
+      enterStopped()
+      return
+    }
     if (initialBody?.restarting === true && !pollTimedOutRef.current) {
       startPolling(initialBody.bootId)
     }
-  }, [initialBody, startPolling])
+  }, [enterStopped, initialBody, startPolling])
 
   useEffect(() => {
     if (statusNonce === 0 && prefetch.settled !== undefined) return
@@ -365,12 +428,14 @@ export function RestartCard({
       }
       setStatus(result.body)
       setStatusFailed(false)
-      if (result.body.restarting) {
+      if (result.body.stopping === true) {
+        enterStopped()
+      } else if (result.body.restarting) {
         startPolling(result.body.bootId)
       }
     })
     return () => { cancelled = true }
-  }, [statusNonce, prefetch, startPolling])
+  }, [enterStopped, statusNonce, prefetch, startPolling])
 
   const retryStatus = useCallback(() => {
     pollTimedOutRef.current = false
@@ -380,8 +445,8 @@ export function RestartCard({
   }, [])
 
   const triggerRestart = useCallback(async () => {
-    if (requesting || pollingActiveRef.current) return
-    setConfirming(false)
+    if (requesting || stopping || stopped || pollingActiveRef.current) return
+    setConfirmAction(null)
     setNotice(undefined)
     setRequesting(true)
     onBusyChange(true)
@@ -409,6 +474,10 @@ export function RestartCard({
       }
 
       if (res.status === 409) {
+        if (payload.error === 'already_stopping') {
+          enterStopped()
+          return
+        }
         const bootId = payload.bootId ?? status?.bootId
         if (bootId !== undefined) {
           startPolling(bootId)
@@ -452,22 +521,95 @@ export function RestartCard({
       onBusyChange(false)
       setNotice({ kind: 'error', text: '重启请求失败，请检查网络连接或服务状态后重试。' })
     }
-  }, [onBusyChange, requesting, startPolling, status?.bootId])
+  }, [enterStopped, onBusyChange, requesting, startPolling, status?.bootId, stopped, stopping])
 
-  const locked = disabled || requesting || polling
+  const triggerStop = useCallback(async () => {
+    if (requesting || stopping || stopped || pollingActiveRef.current) return
+    setConfirmAction(null)
+    setNotice(undefined)
+    setStopping(true)
+    onBusyChange(true)
+
+    try {
+      const res = await fetch('/api/remote/stop', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      })
+      if (!mountedRef.current) return
+
+      let payload: { error?: string; reason?: RestartUnsupportedReason; bootId?: string } = {}
+      try {
+        payload = readErrorPayload(await res.json())
+      } catch {
+        payload = {}
+      }
+      if (!mountedRef.current) return
+
+      if (res.status === 202 || (res.status === 409 && payload.error === 'already_stopping')) {
+        enterStopped()
+        return
+      }
+
+      if (res.status === 409 && payload.error === 'already_restarting') {
+        const bootId = payload.bootId ?? status?.bootId
+        if (bootId !== undefined) {
+          startPolling(bootId)
+          return
+        }
+        setStopping(false)
+        onBusyChange(false)
+        setNotice({ kind: 'error', text: '服务已在重启中，请稍候。' })
+        setStatusNonce((value) => value + 1)
+        return
+      }
+
+      setStopping(false)
+      onBusyChange(false)
+
+      if (res.status === 401) {
+        setNotice({ kind: 'error', text: '未登录或登录已失效，请重新登录后再试。' })
+        return
+      }
+      if (res.status === 403) {
+        setNotice({ kind: 'error', text: '请求未通过同源校验，请刷新页面后重试。' })
+        return
+      }
+      if (res.status === 415) {
+        setNotice({ kind: 'error', text: '请求格式不受支持，请刷新页面后重试。' })
+        return
+      }
+      if (res.status === 503) {
+        setNotice({ kind: 'error', text: describeStopUnsupported(payload.reason) })
+        setStatusNonce((value) => value + 1)
+        return
+      }
+      setNotice({ kind: 'error', text: '停止失败，请检查运行终端或服务日志后重试。' })
+    } catch {
+      if (!mountedRef.current) return
+      setStopping(false)
+      onBusyChange(false)
+      setNotice({ kind: 'error', text: '停止请求失败，请检查网络连接或服务状态后重试。' })
+    }
+  }, [enterStopped, onBusyChange, requesting, startPolling, status?.bootId, stopped, stopping])
+
+  const locked = disabled || requesting || polling || stopping || stopped
   const canRestart = status !== undefined && status.supported && !statusFailed
-  const restartButtonDisabled = locked || !canRestart
+  const canStop = status !== undefined && !statusFailed && (status.canStop ?? status.reason !== 'missing_app_exit')
+  const restartButtonDisabled = locked || statusLoading || !canRestart
+  const stopButtonDisabled = locked || status === undefined || statusLoading || statusFailed || !canStop
 
   return (
     <section style={cardStyle}>
       <h2 style={{ fontSize: 16, fontWeight: 600, margin: '0 0 4px', color: 'var(--dsw-alias-label-primary, #333)' }}>
-        服务重启
+        服务控制
       </h2>
 
       {statusFailed ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <p style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary, #666)', margin: 0 }}>
-            无法读取重启状态，请重试。
+            无法读取服务状态，请重试。
           </p>
           <button
             type="button"
@@ -488,101 +630,135 @@ export function RestartCard({
         </div>
       ) : status === undefined ? (
         <p style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary, #666)', margin: 0 }}>
-          正在读取重启状态…
+          正在读取服务状态…
         </p>
       ) : (
         <>
           <p style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary, #666)', margin: '0 0 12px' }}>
             {status.supported ? describeMode(status) : describeUnsupported(status.reason)}
           </p>
-          <div style={{ position: 'relative', display: 'inline-block' }}>
-            <button
-              type="button"
-              onClick={() => setConfirming(true)}
-              disabled={restartButtonDisabled}
-              style={{
-                ...buttonStyle,
-                background: 'none',
-                borderColor: 'var(--dsw-alias-state-error-primary, #d4380d)',
-                color: 'var(--dsw-alias-state-error-primary, #d4380d)',
-                opacity: restartButtonDisabled ? 0.5 : 1,
-                cursor: restartButtonDisabled ? 'default' : 'pointer',
-              }}
-            >
-              重启 dsh web
-            </button>
-            {confirming && !restartButtonDisabled && (
-              <div
-                role="alertdialog"
-                aria-label="确认重启 dsh web"
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ position: 'relative', display: 'inline-block' }}>
+              <button
+                type="button"
+                onClick={() => setConfirmAction('restart')}
+                disabled={restartButtonDisabled}
                 style={{
-                  position: 'absolute',
-                  top: 'calc(100% + 10px)',
-                  left: 0,
-                  zIndex: 10,
-                  minWidth: 260,
-                  padding: '12px 14px',
-                  background: 'var(--dsw-alias-bg-layer-2, #ffffff)',
-                  border: '1px solid var(--dsw-alias-border-l3, #e5e5e5)',
-                  borderRadius: 8,
-                  boxShadow: '0 4px 12px rgba(0, 0, 0, 0.12)',
+                  ...buttonStyle,
+                  background: 'none',
+                  borderColor: 'var(--dsw-alias-state-error-primary, #d4380d)',
+                  color: 'var(--dsw-alias-state-error-primary, #d4380d)',
+                  opacity: restartButtonDisabled ? 0.5 : 1,
+                  cursor: restartButtonDisabled ? 'default' : 'pointer',
                 }}
               >
-                <div
-                  aria-hidden
-                  style={{
-                    position: 'absolute',
-                    top: -6,
-                    left: 28,
-                    width: 10,
-                    height: 10,
-                    background: 'var(--dsw-alias-bg-layer-2, #ffffff)',
-                    borderLeft: '1px solid var(--dsw-alias-border-l3, #e5e5e5)',
-                    borderTop: '1px solid var(--dsw-alias-border-l3, #e5e5e5)',
-                    transform: 'rotate(45deg)',
-                  }}
-                />
-                <div style={{ fontSize: 13, color: 'var(--dsw-alias-label-primary, #333)', marginBottom: 10 }}>
-                  重启期间连接会短暂中断，恢复后页面将自动刷新。
+                重启 dsh web
+              </button>
+              {confirmAction === 'restart' && !restartButtonDisabled && (
+                <div role="alertdialog" aria-label="确认重启 dsh web" style={POPOVER_STYLE}>
+                  <div aria-hidden style={POPOVER_ARROW_STYLE} />
+                  <div style={{ fontSize: 13, color: 'var(--dsw-alias-label-primary, #333)', marginBottom: 10 }}>
+                    重启期间连接会短暂中断，恢复后页面将自动刷新。
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmAction(null)}
+                      disabled={locked}
+                      style={{
+                        ...buttonStyle,
+                        padding: '4px 12px',
+                        background: 'none',
+                        borderColor: 'var(--dsw-alias-border-l2, #d9d9d9)',
+                        color: 'var(--dsw-alias-label-primary, #333)',
+                      }}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void triggerRestart()}
+                      disabled={locked}
+                      style={{
+                        ...buttonStyle,
+                        padding: '4px 12px',
+                        background: 'var(--dsw-alias-state-error-primary, #d4380d)',
+                        color: '#ffffff',
+                      }}
+                    >
+                      确认重启
+                    </button>
+                  </div>
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                  <button
-                    type="button"
-                    onClick={() => setConfirming(false)}
-                    disabled={locked}
-                    style={{
-                      ...buttonStyle,
-                      padding: '4px 12px',
-                      background: 'none',
-                      borderColor: 'var(--dsw-alias-border-l2, #d9d9d9)',
-                      color: 'var(--dsw-alias-label-primary, #333)',
-                    }}
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void triggerRestart()}
-                    disabled={locked}
-                    style={{
-                      ...buttonStyle,
-                      padding: '4px 12px',
-                      background: 'var(--dsw-alias-state-error-primary, #d4380d)',
-                      color: '#ffffff',
-                    }}
-                  >
-                    确认重启
-                  </button>
+              )}
+            </div>
+            <div style={{ position: 'relative', display: 'inline-block' }}>
+              <button
+                type="button"
+                onClick={() => setConfirmAction('stop')}
+                disabled={stopButtonDisabled}
+                style={{
+                  ...buttonStyle,
+                  background: 'none',
+                  borderColor: 'var(--dsw-alias-state-error-primary, #d4380d)',
+                  color: 'var(--dsw-alias-state-error-primary, #d4380d)',
+                  opacity: stopButtonDisabled ? 0.5 : 1,
+                  cursor: stopButtonDisabled ? 'default' : 'pointer',
+                }}
+              >
+                停止 dsh web
+              </button>
+              {confirmAction === 'stop' && !stopButtonDisabled && (
+                <div role="alertdialog" aria-label="确认停止 dsh web" style={POPOVER_STYLE}>
+                  <div aria-hidden style={POPOVER_ARROW_STYLE} />
+                  <div style={{ fontSize: 13, color: 'var(--dsw-alias-label-primary, #333)', marginBottom: 10 }}>
+                    停止后网页连接会断开，需要回到终端（dsh web）或服务管理器重新启动。
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmAction(null)}
+                      disabled={locked}
+                      style={{
+                        ...buttonStyle,
+                        padding: '4px 12px',
+                        background: 'none',
+                        borderColor: 'var(--dsw-alias-border-l2, #d9d9d9)',
+                        color: 'var(--dsw-alias-label-primary, #333)',
+                      }}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void triggerStop()}
+                      disabled={locked}
+                      style={{
+                        ...buttonStyle,
+                        padding: '4px 12px',
+                        background: 'var(--dsw-alias-state-error-primary, #d4380d)',
+                        color: '#ffffff',
+                      }}
+                    >
+                      确认停止
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </>
       )}
 
-      {(requesting || polling) && (
+      {(requesting || polling || stopping || stopped) && (
         <p style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary, #666)', margin: '8px 0 0' }}>
-          {polling ? WAITING_TEXT : REQUESTING_TEXT}
+          {stopped
+            ? STOPPED_TEXT
+            : stopping
+              ? STOPPING_TEXT
+              : polling
+                ? WAITING_TEXT
+                : REQUESTING_TEXT}
         </p>
       )}
       {notice !== undefined && (

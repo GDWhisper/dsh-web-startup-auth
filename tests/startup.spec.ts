@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -20,6 +20,26 @@ import {
   getUsername,
 } from '../src/credential-store.ts'
 
+import {
+  RESPAWN_ACTIVE_LOG_ENV,
+  resolveMetaFile,
+  resolvePidFile,
+  writeRuntimeState,
+} from '../src/runtime-state.ts'
+
+const stopRuntimeProcessMock = vi.hoisted(() => ({
+  fn: vi.fn<typeof import('../src/runtime-state.ts').stopRuntimeProcess>(),
+}))
+vi.mock('../src/runtime-state.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/runtime-state.ts')>()
+  stopRuntimeProcessMock.fn.mockImplementation(actual.stopRuntimeProcess)
+  return {
+    ...actual,
+    stopRuntimeProcess: (...args: Parameters<typeof actual.stopRuntimeProcess>) =>
+      stopRuntimeProcessMock.fn(...args),
+  }
+})
+
 // Deterministic interface enumeration for the trustedHosts derivation (the
 // LAN authorities appended to --trusted-host values); tmpdir stays real.
 vi.mock('node:os', async (importOriginal) => ({
@@ -36,16 +56,37 @@ vi.mock('node:os', async (importOriginal) => ({
 
 let authFile: string
 let authDir: string
+let savedPidFile: string | undefined
+let savedMetaFile: string | undefined
+let savedLogFile: string | undefined
+let savedActiveLogFile: string | undefined
 const bootRoots: string[] = []
 
 beforeEach(() => {
   authDir = mkdtempSync(join(tmpdir(), 'dsh-web-startup-'))
   authFile = join(authDir, 'web-auth.json')
   process.env.DSH_WEB_AUTH_FILE = authFile
+  savedPidFile = process.env.DSH_WEB_PID_FILE
+  savedMetaFile = process.env.DSH_WEB_META_FILE
+  savedLogFile = process.env.DSH_WEB_LOG_FILE
+  savedActiveLogFile = process.env[RESPAWN_ACTIVE_LOG_ENV]
+  process.env.DSH_WEB_PID_FILE = join(authDir, 'web-server.pid')
+  process.env.DSH_WEB_META_FILE = join(authDir, 'web-server.json')
+  process.env.DSH_WEB_LOG_FILE = join(authDir, 'web-server.log')
+  delete process.env[RESPAWN_ACTIVE_LOG_ENV]
+  stopRuntimeProcessMock.fn.mockClear()
 })
 
 afterEach(() => {
   delete process.env.DSH_WEB_AUTH_FILE
+  if (savedPidFile === undefined) delete process.env.DSH_WEB_PID_FILE
+  else process.env.DSH_WEB_PID_FILE = savedPidFile
+  if (savedMetaFile === undefined) delete process.env.DSH_WEB_META_FILE
+  else process.env.DSH_WEB_META_FILE = savedMetaFile
+  if (savedLogFile === undefined) delete process.env.DSH_WEB_LOG_FILE
+  else process.env.DSH_WEB_LOG_FILE = savedLogFile
+  if (savedActiveLogFile === undefined) delete process.env[RESPAWN_ACTIVE_LOG_ENV]
+  else process.env[RESPAWN_ACTIVE_LOG_ENV] = savedActiveLogFile
   rmSync(authDir, { recursive: true, force: true })
   for (const root of bootRoots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
@@ -359,5 +400,125 @@ describe('dsh --profile web auth-reset (commander integration)', () => {
     expect(ctx.exitCodes).toEqual([0])
     expect(getUsername()).toBe('alice')
     expect(validateCredentials('alice', 'supersecret1')).toBe(true)
+  })
+})
+
+describe('dsh --profile web status / stop (commander integration)', () => {
+  async function runSubcommandCli(args: string[]) {
+    const ctx = makeFakeContext()
+    const originalGet = ctx.get.bind(ctx)
+    ;(ctx as unknown as { get: (key: string) => unknown }).get = (key: string) => {
+      if (key === 'cmdlineArgs') return { get: () => args }
+      if (key === 'appExit') return (code: number) => { ctx.exitCodes.push(code) }
+      return originalGet(key)
+    }
+    const logs: string[] = []
+    const errors: string[] = []
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((...parts: unknown[]) => {
+      logs.push(parts.map(String).join(' '))
+    })
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...parts: unknown[]) => {
+      errors.push(parts.map(String).join(' '))
+    })
+    try {
+      apply(ctx)
+      await new Promise((resolve) => setImmediate(resolve))
+    } finally {
+      logSpy.mockRestore()
+      errSpy.mockRestore()
+    }
+    return { ctx, logs, errors }
+  }
+
+  it('status exits 1 when not running and does not provide webStartup', async () => {
+    const { ctx, logs } = await runSubcommandCli(['status'])
+    expect(ctx.exitCodes).toEqual([1])
+    expect(ctx.get(WEB_STARTUP_SERVICE)).toBeUndefined()
+    expect(logs.join('\n')).toContain('未在运行')
+  })
+
+  it('status exits 0 when running and outputs valid JSON with --json', async () => {
+    writeRuntimeState({
+      pid: process.pid,
+      host: '127.0.0.1',
+      port: 3080,
+      protocol: 'http:',
+      startedAt: '2026-12-25T07:00:00.000Z',
+    })
+
+    const textRun = await runSubcommandCli(['status'])
+    expect(textRun.ctx.exitCodes).toEqual([0])
+    expect(textRun.ctx.get(WEB_STARTUP_SERVICE)).toBeUndefined()
+    expect(textRun.logs.join('\n')).toContain(String(process.pid))
+    expect(textRun.logs.join('\n')).toContain('http://127.0.0.1:3080')
+
+    const jsonRun = await runSubcommandCli(['status', '--json'])
+    expect(jsonRun.ctx.exitCodes).toEqual([0])
+    expect(jsonRun.ctx.get(WEB_STARTUP_SERVICE)).toBeUndefined()
+    const parsed = JSON.parse(jsonRun.logs.join('\n')) as Record<string, unknown>
+    expect(parsed).toMatchObject({
+      running: true,
+      stale: false,
+      pid: process.pid,
+      host: '127.0.0.1',
+      port: 3080,
+      protocol: 'http:',
+    })
+  })
+
+  it('stop exits 0 when not running and does not provide webStartup', async () => {
+    const { ctx, logs } = await runSubcommandCli(['stop'])
+    expect(ctx.exitCodes).toEqual([0])
+    expect(ctx.get(WEB_STARTUP_SERVICE)).toBeUndefined()
+    expect(logs.join('\n')).toContain('未在运行')
+    expect(stopRuntimeProcessMock.fn).toHaveBeenCalledWith({ force: false })
+  })
+
+  it('stop cleans stale PID files, exits 0, and forwards --force', async () => {
+    writeRuntimeState({
+      pid: 999_999_998,
+      host: '127.0.0.1',
+      port: 3080,
+      startedAt: '2026-12-25T07:00:00.000Z',
+    })
+
+    const { ctx, logs } = await runSubcommandCli(['stop', '--force'])
+    expect(ctx.exitCodes).toEqual([0])
+    expect(ctx.get(WEB_STARTUP_SERVICE)).toBeUndefined()
+    expect(stopRuntimeProcessMock.fn).toHaveBeenCalledWith({ force: true })
+    expect(logs.join('\n')).toContain('已清理残留 PID 文件')
+
+    expect(existsSync(resolvePidFile(process.env))).toBe(false)
+    expect(existsSync(resolveMetaFile(process.env))).toBe(false)
+  })
+
+  it('stop exits 1 and prints error message when stopRuntimeProcess fails', async () => {
+    stopRuntimeProcessMock.fn.mockResolvedValueOnce({
+      ok: false,
+      stopped: false,
+      cleanedStale: false,
+      pid: 22222,
+      reason: 'pid_mismatch',
+      message: '拒绝停止进程 22222：它看起来不是 dsh 进程。',
+    })
+
+    const mismatchRun = await runSubcommandCli(['stop'])
+    expect(mismatchRun.ctx.exitCodes).toEqual([1])
+    expect(mismatchRun.ctx.get(WEB_STARTUP_SERVICE)).toBeUndefined()
+    expect(stopRuntimeProcessMock.fn).toHaveBeenCalledWith({ force: false })
+    expect(mismatchRun.errors.join('\n')).toContain('拒绝停止进程 22222')
+
+    stopRuntimeProcessMock.fn.mockResolvedValueOnce({
+      ok: false,
+      stopped: false,
+      cleanedStale: false,
+      pid: 33333,
+      reason: 'timeout',
+      message: '已发送 SIGTERM，但进程 33333 在 8 秒内未退出。',
+    })
+
+    const timeoutRun = await runSubcommandCli(['stop'])
+    expect(timeoutRun.ctx.exitCodes).toEqual([1])
+    expect(timeoutRun.errors.join('\n')).toContain('在 8 秒内未退出')
   })
 })

@@ -20,6 +20,8 @@ export declare const RESPAWN_TIMEOUT_MS = 15000;
 export declare const RESTART_STATUS_PATH = "/api/remote/restart/status";
 /** Route path for triggering a restart. */
 export declare const RESTART_TRIGGER_PATH = "/api/remote/restart";
+/** Route path for triggering a graceful stop. */
+export declare const STOP_TRIGGER_PATH = "/api/remote/stop";
 export type RestartMode = 'self-respawn' | 'exit';
 export type RestartUnsupportedReason = 'missing_app_exit' | 'random_port' | 'invalid_exit_code';
 export interface RestartConfig {
@@ -33,6 +35,8 @@ export interface RestartStatus {
     exitCode?: number;
     reason?: RestartUnsupportedReason;
     restarting: boolean;
+    stopping?: boolean;
+    canStop?: boolean;
     bootId: string;
 }
 export interface RespawnHelperOptions {
@@ -43,6 +47,7 @@ export interface RespawnHelperOptions {
     cwd: string;
     env?: NodeJS.ProcessEnv;
     timeoutMs?: number;
+    logFile?: string;
 }
 export interface RespawnHelperHandle {
     exitedEarly(): boolean;
@@ -74,6 +79,7 @@ export interface RestartController {
     getStatus(): RestartStatus;
     handleStatus(req: IncomingMessage, res: ServerResponse): void;
     handleRestart(req: IncomingMessage, res: ServerResponse): Promise<void>;
+    handleStop(req: IncomingMessage, res: ServerResponse): Promise<void>;
     dispose(): void;
 }
 /**
@@ -83,6 +89,8 @@ export interface RestartController {
  * alive), pauses 150ms for the OS to release the listening socket, then spawns
  * the replacement process detached and exits 0. Aborts with exit code 1 if the
  * parent is still alive past `timeoutMs` so two servers never race on the port.
+ * When `payload.logFile` is set, redirects the replacement process's stdout and
+ * stderr into that file (append mode, 0o600) and passes `payload.activeLogEnvName`.
  */
 export declare const RESPAWN_HELPER_SCRIPT: string;
 /**

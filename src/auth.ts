@@ -41,7 +41,17 @@ import { credentialKey } from '@deepseek-ai/dsh-credentials'
 import { isValidSessionMaxAgeDays, SESSION_MAX_AGE_CHOICES } from './session-limits.ts'
 import { readPluginManifest } from './plugin-manifest.ts'
 import { WEB_STARTUP_SERVICE, type WebStartupValues } from './startup.ts'
-import { createRestartController, RESTART_STATUS_PATH, RESTART_TRIGGER_PATH } from './restart.ts'
+import {
+  createRestartController,
+  RESTART_STATUS_PATH,
+  RESTART_TRIGGER_PATH,
+  STOP_TRIGGER_PATH,
+} from './restart.ts'
+import {
+  clearRuntimeStateIfOwner,
+  readActiveLogFile,
+  writeRuntimeState,
+} from './runtime-state.ts'
 import { LOGIN_PAGE_HTML } from './login-page.ts'
 import { issueSlider, parseSliderTheme, verifySlider } from './slider/index.ts'
 import {
@@ -1856,10 +1866,43 @@ export function apply(ctx: Context, _config: Config): void {
       auth: 'required',
       handler: (req, res) => restartController.handleRestart(req, res),
     })
+    const unregisterStop = webServer.register({
+      kind: 'exact',
+      path: STOP_TRIGGER_PATH,
+      auth: 'required',
+      handler: (req, res) => restartController.handleStop(req, res),
+    })
+    // Record PID and server metadata only when running under a real launcher
+    // (`appExit` is present) so unit tests with mock contexts do not pollute ~/.dsh/.
+    const hasAppExit = (ctx as unknown as { get(key: string): unknown }).get('appExit') !== undefined
+    if (hasAppExit) {
+      const protocol = (webServer as { protocol?: unknown }).protocol
+      const logFile = readActiveLogFile(process.env)
+      try {
+        writeRuntimeState({
+          pid: process.pid,
+          ...(typeof webServer.host === 'string' ? { host: webServer.host } : {}),
+          ...(typeof webServer.port === 'number' ? { port: webServer.port } : {}),
+          ...(typeof protocol === 'string' ? { protocol } : {}),
+          startedAt: new Date().toISOString(),
+          ...(logFile !== undefined ? { logFile } : {}),
+        })
+      } catch (error) {
+        console.warn('web-auth: failed to write runtime state:', error)
+      }
+    }
     return () => {
+      if (hasAppExit) {
+        try {
+          clearRuntimeStateIfOwner(process.pid)
+        } catch (error) {
+          console.warn('web-auth: failed to clear runtime state:', error)
+        }
+      }
       restartController.dispose()
       unregisterStatus()
       unregisterTrigger()
+      unregisterStop()
     }
   }, 'web-auth: remote restart routes')
 

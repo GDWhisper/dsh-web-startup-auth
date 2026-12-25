@@ -23,11 +23,15 @@
 - **登录限流硬化**：每 IP 10 分钟内 5 次失败锁 30 秒，**外加全局指数退避**——所有来源累计失败超过 20 次后按台阶翻倍（5 秒 → 10 秒 → …封顶 5 分钟），用来挡住"一千个 IP 各试几次"的分布式撞库；429 带 `Retry-After`。本机（真回环且未开启「本机登录校验」）豁免全局退避，避免攻击者借此把管理员锁在自己机器外面。
 - **会话认证**：登录后下发签名 cookie（`dsh_sid`，默认 14 天有效、可在设置面板调节（3–180 天档位），`HttpOnly` + `SameSite=Lax`；TLS 监听下自动追加 `; Secure`）。
 - **API 保护**：所有注册路由（`/api/*` 及第三方插件的 RPC 路由，除 `/api/auth/*` 与 `/login`）必须携带有效会话，否则返回 401/拒绝握手。**宿主显式声明 `auth: 'anonymous'` 的 handler/upgrade 路由不套本插件的会话门禁**：dsh 0.2.3+ 在派发前就按该策略放行，凭据由路由自己校验（如上游换 API 凭据的 `/connect`、远程配对 `/pairing/*`、第三方自校验的 Bearer 端点；#62）。resource 形态的路由不在豁免内——SPA 入口 `/`、`/index.html` 与 `/plugins/*` 仍由登录墙把关；dist 里的公开构建产物（如 `/favicon.svg`）按基线保持匿名。
-- **设置面板「远程&认证」标签页**：向 DSH 设置面板注入「远程&认证」页，提供**退出登录**（仅在持有会话时出现）、**修改用户名**、**修改密码**、**会话有效期**档位选择与**服务重启**（一键重启 `dsh web`）。页底「插件信息」显示**当前插件版本**与**仓库入口**（GitHub 图标 + 名称，点击在新标签页打开，不显示明文地址）——版本由服务端读自身的 `package.json` 得出，所以升级插件后刷新页面看到的始终是实际在跑的版本。标签在导航栏里显示**盾牌+勾**图标（上游不允许注册方指定图标，由本插件在前端替换默认的齿轮）。界面颜色全部使用 DSH 主题 token，**跟随明/暗主题自动切换**（#25）。
-- **一键重启（双模式）**：在**设置面板 → 远程&认证 → 服务重启**里确认后重启 `dsh web`，恢复后页面自动刷新。支持两种模式，通过环境变量配置：
-  - `DSH_WEB_RESTART_MODE`：`'self'` / `'respawn'` / `'self-respawn'` 为**自重启模式**（启动独立 helper 等待当前进程退出后按原参数重新拉起，自动附带 `--no-open`；`--port 0` 随机端口下不可用）；`'exit'` / `'supervisor'` 为**退出码托管模式**（退出后由 systemd、launchd、Docker 或包装脚本等外部管理器拉起）。未设或为空时，若设了 `DSH_WEB_RESTART_EXIT_CODE` 则走托管模式，否则默认自重启；未知值回落自重启。
+- **设置面板「远程&认证」标签页**：向 DSH 设置面板注入「远程&认证」页，提供**退出登录**（仅在持有会话时出现）、**修改用户名**、**修改密码**、**会话有效期**档位选择与**服务控制**（重启 / 停止 `dsh web`）。页底「插件信息」显示**当前插件版本**与**仓库入口**（GitHub 图标 + 名称，点击在新标签页打开，不显示明文地址）——版本由服务端读自身的 `package.json` 得出，所以升级插件后刷新页面看到的始终是实际在跑的版本。标签在导航栏里显示**盾牌+勾**图标（上游不允许注册方指定图标，由本插件在前端替换默认的齿轮）。界面颜色全部使用 DSH 主题 token，**跟随明/暗主题自动切换**（#25）。
+- **服务控制（重启 / 停止）**：在**设置面板 → 远程&认证 → 服务控制**里提供「重启 dsh web」与「停止 dsh web」两个按钮，各自带独立的二次确认弹窗。重启后页面自动恢复刷新，支持两种模式（通过环境变量配置）：
+  - `DSH_WEB_RESTART_MODE`：`'self'` / `'respawn'` / `'self-respawn'` 为**自重启模式**（启动独立 helper 等待当前进程退出后按原参数在后台重新拉起，自动附带 `--no-open`，并将新进程的 stdout/stderr 重定向到 `web-server.log`；`--port 0` 随机端口下不可用）；`'exit'` / `'supervisor'` 为**退出码托管模式**（退出后由 systemd、launchd、Docker 或包装脚本等外部管理器拉起）。未设或为空时，若设了 `DSH_WEB_RESTART_EXIT_CODE` 则走托管模式，否则默认自重启；未知值回落自重启。
   - `DSH_WEB_RESTART_EXIT_CODE`：托管模式的退出码（`0–255` 整数，默认 `75`）。
-  - 接口 `GET /api/remote/restart/status` 与 `POST /api/remote/restart` 不在 `/api/auth/*` 匿名旁路内，要求有效会话（关闭「本机登录校验」时本机回环可用）；`POST` 另需 `Content-Type: application/json` 与同源 `Origin` / `Sec-Fetch-Site`。
+  - 接口 `GET /api/remote/restart/status`、`POST /api/remote/restart` 与 `POST /api/remote/stop` 均不在 `/api/auth/*` 匿名旁路内，要求有效会话（关闭「本机登录校验」时本机回环可用）；`POST` 另需 `Content-Type: application/json` 与同源 `Origin` / `Sec-Fetch-Site`。重启与停止互斥，并发返回 `409`（`already_restarting` / `already_stopping`）；停止请求即使在 `--port 0` 或 `exit` 模式下也以退出码 `0` 停止服务。
+- **状态与停止命令（CLI）**：提供 `dsh web status [--json]`（运行中退出码 `0`，否则 `1`）与 `dsh web stop [--force]`（发送 `SIGTERM`，默认等待 8 秒；`--force` 超时后发送 `SIGKILL`），`dsh --profile web` 写法等效。运行时文件默认位于 `$DSH_HOME`（空值回落 `~/.dsh`）：
+  - `web-server.pid`（`DSH_WEB_PID_FILE` 可覆盖）：纯数字 PID。
+  - `web-server.json`（`DSH_WEB_META_FILE` 可覆盖）：`{ pid, host?, port?, protocol?, startedAt, logFile? }`。
+  - `web-server.log`（`DSH_WEB_LOG_FILE` 可覆盖）：仅在自重启（`self-respawn`）后台拉起新进程时重定向 stdout/stderr；环境变量 `DSH_WEB_ACTIVE_LOG_FILE` 标记实际生效的日志路径。
 - **远程场景修复**（局域网 HTTP 访问的坑）：
   - `crypto.randomUUID` polyfill —— 非安全上下文下该 API 缺失，会导致所有 RPC 失败。
   - 原生浏览器认证桥接 —— dsh 0.1.2 起（0.3.0 把实现移到 `host/authentication-token`，cookie 协议不变；当前基线 0.3.0-rc.2）上游自带浏览器认证（`dsh-auth-*` 签名 cookie），`/api` 与 `index.html` 一律要求携带、**连回环都不豁免**（本机也得先换 token URL）。本插件为已通过自己认证（`dsh_sid` 会话，或 TCP 对端 + `Host` 双回环的本地请求）的访问者**自动补发该 cookie**：页面导航经一次 200 跳板（meta refresh 回原路径）即带上、登录响应直接下发（不用 3xx：重定向响应里新设的 cookie 不会带给重定向目标，补发会被逐跳重放成 `ERR_TOO_MANY_REDIRECTS`），全程无需接触启动打印的 token URL——「账号/密码 + 可撤销会话」仍是唯一认证入口，上游 cookie 只是通过上游闸门的凭据。
@@ -71,7 +75,7 @@ dsh web --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem
 1. 浏览器访问 `http://<主机IP>:<端口>/`（在本机则用 `http://127.0.0.1:<端口>/`，无需登录）。IPv6 地址在 URL 中必须加方括号：`http://[<IPv6地址>]:<端口>/`。注意：`--host ::` 启动时终端只打印回环 URL（上游的 LAN 地址推导只枚举 IPv4），局域网 IPv6 地址请用上面的形式手动拼接；打印的回环 URL 固定是 `http://127.0.0.1:<端口>/`（上游硬编码），`bindv6only=1` 的系统上 `::` 是纯 IPv6 套接字、它不通，本机请用 `http://[::1]:<端口>/`。
 2. 远程访问首次会跳转到 `/login`，显示"设置管理员账号密码"注册表单。
 3. 注册成功后自动登录并进入主界面；之后访问需登录。
-4. 退出登录 / 修改用户名 / 修改密码 / 调整会话有效期 / 开关拼图验证 / 重启 `dsh web`：打开主界面**设置面板 → 远程&认证**标签页（同时也是一个独立入口，`/api/auth/logout` 清除会话 cookie）。页底「插件信息」可查看当前插件版本，并通过 GitHub 图标/名称跳转到仓库。
+4. 退出登录 / 修改用户名 / 修改密码 / 调整会话有效期 / 开关拼图验证 / 重启或停止 `dsh web`：打开主界面**设置面板 → 远程&认证**标签页（同时也是一个独立入口，`/api/auth/logout` 清除会话 cookie）。页底「插件信息」可查看当前插件版本，并通过 GitHub 图标/名称跳转到仓库。
 
 **如果需要在本地设置账号密码**（本机默认免登录，界面不会自动跳登录页）：
 
@@ -88,6 +92,17 @@ dsh web --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem
 - **修改用户名 / 修复含控制字符的用户名**：`dsh --profile web auth-reset --username <新用户名>`（可与 `--password` 同用）。同样轮换会话密钥。用户名在注册/登录/修改时统一剥除 C0 控制字符（0x00–0x1F）与 DEL（0x7F）——旧版本若已把含 DEL 的用户名原样存盘，用它即可修复。
 - 兜底方案：删除凭据文件（`$DSH_HOME/web-auth.json`，默认 `~/.dsh/web-auth.json`）并重启，即可重新注册。这只影响登录状态——已登录的浏览器需要再登录一次，**不会删除任何会话记录或历史数据**（它们存在 `~/.dsh/sessions/` 等位置，与本文件无关）。
 - **`auth-reset` 不能用来首次创建账号**：它要求已有凭据，否则报「尚未注册管理员账号，无需重置」。首次只能用上面的注册页。
+
+查看状态或停止后台服务（`dsh --profile web` 与 `dsh web` 等效）：
+
+```sh
+dsh web status          # 查看运行状态（运行中退出码 0，否则 1）
+dsh web status --json   # JSON 输出
+dsh web stop            # 发送 SIGTERM，默认等待 8 秒
+dsh web stop --force    # 超时后发送 SIGKILL 强制停止
+```
+
+运行时文件默认位于 `$DSH_HOME`（空值回落 `~/.dsh`）：`web-server.pid`（`DSH_WEB_PID_FILE` 可覆盖）、`web-server.json`（`DSH_WEB_META_FILE` 可覆盖）与 `web-server.log`（`DSH_WEB_LOG_FILE` 可覆盖；仅 `self-respawn` 后台拉起新进程时重定向 stdout/stderr，`DSH_WEB_ACTIVE_LOG_FILE` 标记实际生效的日志路径）。
 
 ## 常见问题
 

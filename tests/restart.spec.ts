@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,9 +22,16 @@ import {
   RESPAWN_HELPER_SCRIPT,
   RESTART_STATUS_PATH,
   RESTART_TRIGGER_PATH,
+  STOP_TRIGGER_PATH,
   type RespawnHelperHandle,
   type RespawnHelperOptions,
 } from '../src/restart.ts'
+import {
+  readRuntimeState,
+  RESPAWN_ACTIVE_LOG_ENV,
+  resolveMetaFile,
+  resolvePidFile,
+} from '../src/runtime-state.ts'
 import {
   isConfirmedWebAuthUnauthorized,
   shouldReloadAfterPoll,
@@ -168,6 +175,7 @@ function fakeAuthContext(opts: {
   webStartup?: WebStartupValues
 }) {
   const routes: WebRoute[] = []
+  const cleanups: Array<() => void> = []
   const webServer = {
     host: opts.bindHost,
     port: opts.webStartup?.port ?? 3080,
@@ -192,13 +200,21 @@ function fakeAuthContext(opts: {
       return undefined
     },
     provide: () => {},
-    effect: (fn: () => void) => { fn() },
+    effect: (fn: () => void | (() => void)) => {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+    },
     on: () => () => {},
     webServer,
     logger: { info: () => {}, warn: () => {}, error: () => {} },
   } as unknown as Context
   apply(ctx, {})
-  return { routes, webServer }
+  const dispose = () => {
+    while (cleanups.length > 0) {
+      cleanups.pop()!()
+    }
+  }
+  return { routes, webServer, dispose }
 }
 
 function findRoute(routes: WebRoute[], path: string): WebRoute {
@@ -415,6 +431,8 @@ describe('createRestartController', () => {
         mode: 'exit',
         reason: 'missing_app_exit',
         restarting: false,
+        stopping: false,
+        canStop: false,
         bootId: 'boot-1',
       })
     })
@@ -431,6 +449,8 @@ describe('createRestartController', () => {
         mode: 'exit',
         reason: 'invalid_exit_code',
         restarting: false,
+        stopping: false,
+        canStop: true,
         bootId: 'boot-2',
       })
     })
@@ -447,6 +467,8 @@ describe('createRestartController', () => {
         mode: 'self-respawn',
         reason: 'random_port',
         restarting: false,
+        stopping: false,
+        canStop: true,
         bootId: 'boot-3',
       })
     })
@@ -463,6 +485,8 @@ describe('createRestartController', () => {
         mode: 'exit',
         exitCode: 75,
         restarting: false,
+        stopping: false,
+        canStop: true,
         bootId: 'boot-4',
       })
     })
@@ -478,6 +502,8 @@ describe('createRestartController', () => {
         supported: true,
         mode: 'self-respawn',
         restarting: false,
+        stopping: false,
+        canStop: true,
         bootId: 'boot-5',
       })
     })
@@ -507,6 +533,8 @@ describe('createRestartController', () => {
         mode: 'exit',
         exitCode: 75,
         restarting: false,
+        stopping: false,
+        canStop: true,
         bootId: 'boot-status',
       })
     })
@@ -669,10 +697,12 @@ describe('createRestartController', () => {
         cancel: vi.fn(() => { events.push('helper:cancel') }),
       })
 
+      const respawnLogFile = join(tmpdir(), 'dsh-test-respawn.log')
+      const respawnEnv = { DSH_WEB_LOG_FILE: respawnLogFile }
       const controller = createRestartController({
         getAppExit: () => (code) => { events.push(`exit:${code}`) },
         getWebStartup: () => webStartupValues({ port: 3080 }),
-        env: {},
+        env: respawnEnv,
         argv: ['web', '--port', '3080', '--', '--flag'],
         execPath: '/usr/bin/node',
         execArgv: ['--enable-source-maps'],
@@ -681,6 +711,7 @@ describe('createRestartController', () => {
         bootId: 'boot-self',
         exitDelayMs: 10,
         exitFallbackMs: 500,
+        logger: { info: () => {}, error: () => {} },
         spawnHelper: async (opts) => {
           events.push('spawn:start')
           spawnOpts.push(opts)
@@ -717,7 +748,8 @@ describe('createRestartController', () => {
         execArgv: ['--enable-source-maps'],
         args: ['web', '--port', '3080', '--no-open', '--', '--flag'],
         cwd: '/tmp/work',
-        env: {},
+        env: respawnEnv,
+        logFile: respawnLogFile,
       }])
 
       await vi.waitFor(() => {
@@ -949,6 +981,191 @@ describe('createRestartController', () => {
       expect(appExit).not.toHaveBeenCalled()
     })
   })
+
+  describe('handleStop', () => {
+    function makeController(overrides: Partial<Parameters<typeof createRestartController>[0]> = {}) {
+      return createRestartController({
+        getAppExit: () => () => {},
+        getWebStartup: () => webStartupValues(),
+        env: { DSH_WEB_RESTART_MODE: 'exit', DSH_WEB_RESTART_EXIT_CODE: '42' },
+        bootId: 'boot-stop',
+        exitDelayMs: 10,
+        exitFallbackMs: 200,
+        logger: { info: () => {}, error: () => {} },
+        ...overrides,
+      })
+    }
+
+    function validStopRequest() {
+      return mockRequest({
+        method: 'POST',
+        headers: { 'content-type': 'application/json', host: '127.0.0.1:3080' },
+      })
+    }
+
+    it('rejects non-POST (405), wrong Content-Type (415), cross-origin (403), and missing appExit (503)', async () => {
+      const controller = makeController()
+
+      const wrongMethod = createMockResponse()
+      await controller.handleStop(mockRequest({ method: 'GET' }), wrongMethod.res)
+      expect(wrongMethod.captured.statusCode).toBe(405)
+      expect(parseJson(wrongMethod.captured.body)).toEqual({ error: 'method_not_allowed' })
+
+      const wrongType = createMockResponse()
+      await controller.handleStop(
+        mockRequest({ method: 'POST', headers: { 'content-type': 'text/plain' } }),
+        wrongType.res,
+      )
+      expect(wrongType.captured.statusCode).toBe(415)
+      expect(parseJson(wrongType.captured.body)).toEqual({ error: 'unsupported_media_type' })
+
+      const crossSite = createMockResponse()
+      await controller.handleStop(mockRequest({
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          host: '127.0.0.1:3080',
+          'sec-fetch-site': 'cross-site',
+        },
+      }), crossSite.res)
+      expect(crossSite.captured.statusCode).toBe(403)
+      expect(parseJson(crossSite.captured.body)).toEqual({ error: 'forbidden_origin' })
+
+      const badOrigin = createMockResponse()
+      await controller.handleStop(mockRequest({
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          host: '127.0.0.1:3080',
+          origin: 'https://evil.example',
+        },
+      }), badOrigin.res)
+      expect(badOrigin.captured.statusCode).toBe(403)
+      expect(parseJson(badOrigin.captured.body)).toEqual({ error: 'forbidden_origin' })
+
+      const unsupported = createMockResponse()
+      await makeController({ getAppExit: () => undefined }).handleStop(validStopRequest(), unsupported.res)
+      expect(unsupported.captured.statusCode).toBe(503)
+      expect(parseJson(unsupported.captured.body)).toEqual({
+        error: 'stop_unsupported',
+        reason: 'missing_app_exit',
+      })
+    })
+
+    it('returns 202 and calls appExit(0) once even in exit mode with a non-zero exit code', async () => {
+      const exitCalls: number[] = []
+      const controller = makeController({
+        getAppExit: () => (code) => { exitCalls.push(code) },
+        env: { DSH_WEB_RESTART_MODE: 'exit', DSH_WEB_RESTART_EXIT_CODE: '42' },
+      })
+
+      const { res, captured } = createMockResponse()
+      await controller.handleStop(validStopRequest(), res)
+      expect(captured.statusCode).toBe(202)
+      expect(captured.headers['cache-control']).toBe('no-store')
+      expect(parseJson(captured.body)).toEqual({
+        stopping: true,
+        bootId: 'boot-stop',
+      })
+      expect(controller.getStatus().stopping).toBe(true)
+
+      await vi.waitFor(() => {
+        expect(exitCalls).toEqual([0])
+      })
+      await sleep(30)
+      expect(exitCalls).toEqual([0])
+    })
+
+    it('allows stopping in self-respawn mode even when port is 0', async () => {
+      const exitCalls: number[] = []
+      const controller = makeController({
+        getAppExit: () => (code) => { exitCalls.push(code) },
+        getWebStartup: () => webStartupValues({ port: 0 }),
+        env: {},
+      })
+      expect(controller.getStatus().canStop).toBe(true)
+      expect(controller.getStatus().supported).toBe(false)
+
+      const { res, captured } = createMockResponse()
+      await controller.handleStop(validStopRequest(), res)
+      expect(captured.statusCode).toBe(202)
+      await vi.waitFor(() => {
+        expect(exitCalls).toEqual([0])
+      })
+    })
+
+    it('enforces mutual exclusion between handleRestart and handleStop', async () => {
+      const restartingController = makeController()
+      const r1 = createMockResponse()
+      await restartingController.handleRestart(validStopRequest(), r1.res)
+      expect(r1.captured.statusCode).toBe(202)
+
+      const stopWhileRestarting = createMockResponse()
+      await restartingController.handleStop(validStopRequest(), stopWhileRestarting.res)
+      expect(stopWhileRestarting.captured.statusCode).toBe(409)
+      expect(parseJson(stopWhileRestarting.captured.body)).toEqual({
+        error: 'already_restarting',
+        bootId: 'boot-stop',
+      })
+      restartingController.dispose()
+
+      const stoppingController = makeController()
+      const s1 = createMockResponse()
+      await stoppingController.handleStop(validStopRequest(), s1.res)
+      expect(s1.captured.statusCode).toBe(202)
+
+      const restartWhileStopping = createMockResponse()
+      await stoppingController.handleRestart(validStopRequest(), restartWhileStopping.res)
+      expect(restartWhileStopping.captured.statusCode).toBe(409)
+      expect(parseJson(restartWhileStopping.captured.body)).toEqual({
+        error: 'already_stopping',
+        bootId: 'boot-stop',
+      })
+
+      const stopWhileStopping = createMockResponse()
+      await stoppingController.handleStop(validStopRequest(), stopWhileStopping.res)
+      expect(stopWhileStopping.captured.statusCode).toBe(409)
+      expect(parseJson(stopWhileStopping.captured.body)).toEqual({
+        error: 'already_stopping',
+        bootId: 'boot-stop',
+      })
+      stoppingController.dispose()
+    })
+
+    it('resets stopping when appExit throws or disappears before trigger so callers can retry', async () => {
+      const errorSpy = vi.fn()
+      const boom = new Error('stop exploded')
+      const throwingController = makeController({
+        getAppExit: () => () => { throw boom },
+        logger: { error: errorSpy },
+      })
+
+      const first = createMockResponse()
+      await throwingController.handleStop(validStopRequest(), first.res)
+      expect(first.captured.statusCode).toBe(202)
+      await vi.waitFor(() => {
+        expect(throwingController.getStatus().stopping).toBe(false)
+      })
+      expect(errorSpy).toHaveBeenCalledWith('web-auth: stop appExit failed:', boom)
+
+      let appExit: ((code: number) => void) | undefined = vi.fn()
+      const disappearingErrorSpy = vi.fn()
+      const disappearingController = makeController({
+        getAppExit: () => appExit,
+        logger: { error: disappearingErrorSpy },
+      })
+
+      const second = createMockResponse()
+      await disappearingController.handleStop(validStopRequest(), second.res)
+      expect(second.captured.statusCode).toBe(202)
+      appExit = undefined
+
+      await vi.waitFor(() => {
+        expect(disappearingController.getStatus().stopping).toBe(false)
+      })
+      expect(disappearingErrorSpy).toHaveBeenCalledWith('web-auth: stop aborted because appExit is unavailable')
+    })
+  })
 })
 
 // ── real RESPAWN_HELPER_SCRIPT subprocess tests ──────────────────────────────
@@ -1088,6 +1305,167 @@ describe('RESPAWN_HELPER_SCRIPT subprocess', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('redirects replacement stdout/stderr to logFile and sets active log env var', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-restart-helper-log-'))
+    const logFile = join(dir, 'nested', 'web-server.log')
+    const markerPath = join(dir, 'done.txt')
+    const childScript = `
+      const fs = require('node:fs');
+      const [marker, envName] = process.argv.slice(1);
+      process.stdout.write('child-stdout-line\\n');
+      process.stderr.write('child-stderr-line\\n');
+      fs.writeFileSync(marker, JSON.stringify({ activeLog: process.env[envName] || null }));
+    `
+
+    try {
+      const parent = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 100)'], {
+        stdio: 'ignore',
+      })
+      children.push(parent)
+      expect(parent.pid).toBeTypeOf('number')
+
+      const helper = spawn(process.execPath, ['-e', RESPAWN_HELPER_SCRIPT, JSON.stringify({
+        parentPid: parent.pid,
+        execPath: process.execPath,
+        execArgv: [],
+        args: ['-e', childScript, markerPath, RESPAWN_ACTIVE_LOG_ENV],
+        cwd: dir,
+        timeoutMs: 5_000,
+        logFile,
+        activeLogEnvName: RESPAWN_ACTIVE_LOG_ENV,
+      })], {
+        stdio: 'ignore',
+      })
+      children.push(helper)
+
+      const helperCode = await waitForExit(helper)
+      expect(helperCode).toBe(0)
+
+      await waitForFile(markerPath)
+      await vi.waitFor(() => {
+        const content = readFileSync(logFile, 'utf8')
+        expect(content).toContain('child-stdout-line')
+        expect(content).toContain('child-stderr-line')
+      })
+
+      const logContent = readFileSync(logFile, 'utf8')
+      expect(logContent).toContain('respawning at')
+      expect(logContent).toContain(`previous pid ${parent.pid}`)
+
+      const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as { activeLog: string | null }
+      expect(marker.activeLog).toBe(logFile)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('clears stale active log env var and still spawns replacement when logFile cannot be opened', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-restart-helper-logfail-'))
+    const blockerFile = join(dir, 'not-a-dir')
+    writeFileSync(blockerFile, 'blocker', 'utf8')
+    const logFile = join(blockerFile, 'web-server.log')
+    const markerPath = join(dir, 'done.json')
+    const childScript = `
+      const fs = require('node:fs');
+      const [marker, envName] = process.argv.slice(1);
+      fs.writeFileSync(marker, JSON.stringify({
+        ok: true,
+        activeLogEnv: process.env[envName],
+      }));
+    `
+
+    try {
+      const parent = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 100)'], {
+        stdio: 'ignore',
+      })
+      children.push(parent)
+      expect(parent.pid).toBeTypeOf('number')
+
+      const helper = spawn(process.execPath, ['-e', RESPAWN_HELPER_SCRIPT, JSON.stringify({
+        parentPid: parent.pid,
+        execPath: process.execPath,
+        execArgv: [],
+        args: ['-e', childScript, markerPath, RESPAWN_ACTIVE_LOG_ENV],
+        cwd: dir,
+        timeoutMs: 5_000,
+        logFile,
+        activeLogEnvName: RESPAWN_ACTIVE_LOG_ENV,
+      })], {
+        env: {
+          ...process.env,
+          [RESPAWN_ACTIVE_LOG_ENV]: '/stale/old.log',
+        },
+        stdio: 'ignore',
+      })
+      children.push(helper)
+
+      const helperCode = await waitForExit(helper)
+      expect(helperCode).toBe(0)
+
+      await waitForFile(markerPath)
+      const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as {
+        ok: boolean
+        activeLogEnv?: string
+      }
+      expect(marker.ok).toBe(true)
+      expect(marker.activeLogEnv).toBeUndefined()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('redirects output to a logFile path containing spaces', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-restart-helper-space-'))
+    const logFile = join(dir, 'dir with space', 'web server.log')
+    const markerPath = join(dir, 'done.json')
+    const childScript = `
+      const fs = require('node:fs');
+      const [marker, envName] = process.argv.slice(1);
+      process.stdout.write('space-path-stdout\\n');
+      fs.writeFileSync(marker, JSON.stringify({ activeLog: process.env[envName] }));
+    `
+
+    try {
+      const parent = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 100)'], {
+        stdio: 'ignore',
+      })
+      children.push(parent)
+      expect(parent.pid).toBeTypeOf('number')
+
+      const helper = spawn(process.execPath, ['-e', RESPAWN_HELPER_SCRIPT, JSON.stringify({
+        parentPid: parent.pid,
+        execPath: process.execPath,
+        execArgv: [],
+        args: ['-e', childScript, markerPath, RESPAWN_ACTIVE_LOG_ENV],
+        cwd: dir,
+        timeoutMs: 5_000,
+        logFile,
+        activeLogEnvName: RESPAWN_ACTIVE_LOG_ENV,
+      })], {
+        stdio: 'ignore',
+      })
+      children.push(helper)
+
+      const helperCode = await waitForExit(helper)
+      expect(helperCode).toBe(0)
+
+      await waitForFile(markerPath)
+      await vi.waitFor(() => {
+        const content = readFileSync(logFile, 'utf8')
+        expect(content).toContain('space-path-stdout')
+      })
+
+      const logContent = readFileSync(logFile, 'utf8')
+      expect(logContent).toContain('respawning at')
+      expect(logContent).toContain(`previous pid ${parent.pid}`)
+
+      const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as { activeLog?: string }
+      expect(marker.activeLog).toBe(logFile)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 // ── src/auth.ts route wiring ─────────────────────────────────────────────────
@@ -1096,24 +1474,49 @@ describe('auth.ts restart route wiring', () => {
   let authDir: string
   let savedRestartMode: string | undefined
   let savedExitCode: string | undefined
+  let savedPidFile: string | undefined
+  let savedMetaFile: string | undefined
+  let savedLogFile: string | undefined
+  let savedActiveLogFile: string | undefined
+  let disposers: Array<() => void> = []
 
   beforeEach(() => {
     authDir = mkdtempSync(join(tmpdir(), 'dsh-web-auth-restart-'))
     process.env.DSH_WEB_AUTH_FILE = join(authDir, 'web-auth.json')
     savedRestartMode = process.env.DSH_WEB_RESTART_MODE
     savedExitCode = process.env.DSH_WEB_RESTART_EXIT_CODE
+    savedPidFile = process.env.DSH_WEB_PID_FILE
+    savedMetaFile = process.env.DSH_WEB_META_FILE
+    savedLogFile = process.env.DSH_WEB_LOG_FILE
+    savedActiveLogFile = process.env[RESPAWN_ACTIVE_LOG_ENV]
+    process.env.DSH_WEB_PID_FILE = join(authDir, 'web-server.pid')
+    process.env.DSH_WEB_META_FILE = join(authDir, 'web-server.json')
+    process.env.DSH_WEB_LOG_FILE = join(authDir, 'web-server.log')
+    delete process.env[RESPAWN_ACTIVE_LOG_ENV]
     // Never spawn a real respawn helper from the auth wiring suite.
     process.env.DSH_WEB_RESTART_MODE = 'exit'
     delete process.env.DSH_WEB_RESTART_EXIT_CODE
+    disposers = []
     authInternals.resetLoginFailures()
   })
 
   afterEach(() => {
+    while (disposers.length > 0) {
+      disposers.pop()!()
+    }
     delete process.env.DSH_WEB_AUTH_FILE
     if (savedRestartMode === undefined) delete process.env.DSH_WEB_RESTART_MODE
     else process.env.DSH_WEB_RESTART_MODE = savedRestartMode
     if (savedExitCode === undefined) delete process.env.DSH_WEB_RESTART_EXIT_CODE
     else process.env.DSH_WEB_RESTART_EXIT_CODE = savedExitCode
+    if (savedPidFile === undefined) delete process.env.DSH_WEB_PID_FILE
+    else process.env.DSH_WEB_PID_FILE = savedPidFile
+    if (savedMetaFile === undefined) delete process.env.DSH_WEB_META_FILE
+    else process.env.DSH_WEB_META_FILE = savedMetaFile
+    if (savedLogFile === undefined) delete process.env.DSH_WEB_LOG_FILE
+    else process.env.DSH_WEB_LOG_FILE = savedLogFile
+    if (savedActiveLogFile === undefined) delete process.env[RESPAWN_ACTIVE_LOG_ENV]
+    else process.env[RESPAWN_ACTIVE_LOG_ENV] = savedActiveLogFile
     rmSync(authDir, { recursive: true, force: true })
   })
 
@@ -1267,6 +1670,68 @@ describe('auth.ts restart route wiring', () => {
     )
     expect(triggerRes.captured.statusCode).toBe(401)
     expect(appExit).not.toHaveBeenCalled()
+  })
+
+  it('writes PID/meta on apply when appExit is present, cleans them on dispose, and protects /api/remote/stop', async () => {
+    registerCredentials('admin', 'secret1')
+    const activeLog = join(authDir, 'respawn-active.log')
+    process.env[RESPAWN_ACTIVE_LOG_ENV] = activeLog
+    const appExit = vi.fn()
+    const { routes, dispose } = fakeAuthContext({ bindHost: '127.0.0.1', appExit })
+    disposers.push(dispose)
+
+    const pidFile = resolvePidFile(process.env)
+    const metaFile = resolveMetaFile(process.env)
+    expect(existsSync(pidFile)).toBe(true)
+    expect(existsSync(metaFile)).toBe(true)
+    const snapshot = readRuntimeState(process.env, () => true)
+    expect(snapshot.pid).toBe(process.pid)
+    expect(snapshot.meta).toMatchObject({
+      pid: process.pid,
+      host: '127.0.0.1',
+      port: 3080,
+      logFile: activeLog,
+    })
+
+    const stopRoute = findRoute(routes, STOP_TRIGGER_PATH)
+    expect(stopRoute.auth).toBe('required')
+
+    const unauthRes = createMockResponse()
+    await stopRoute.handler(
+      mockRequest({
+        method: 'POST',
+        url: STOP_TRIGGER_PATH,
+        ip: '192.0.2.60',
+        headers: {
+          host: 'dsh.example.com:3080',
+          'content-type': 'application/json',
+        },
+      }),
+      unauthRes.res,
+    )
+    expect(unauthRes.captured.statusCode).toBe(401)
+    expect(appExit).not.toHaveBeenCalled()
+
+    const authRes = createMockResponse()
+    await stopRoute.handler(
+      mockRequest({
+        method: 'POST',
+        url: STOP_TRIGGER_PATH,
+        ip: '192.0.2.60',
+        headers: {
+          host: 'dsh.example.com:3080',
+          'content-type': 'application/json',
+          cookie: sessionCookie('admin'),
+        },
+      }),
+      authRes.res,
+    )
+    expect(authRes.captured.statusCode).toBe(202)
+    expect(parseJson(authRes.captured.body)).toMatchObject({ stopping: true })
+
+    dispose()
+    expect(existsSync(pidFile)).toBe(false)
+    expect(existsSync(metaFile)).toBe(false)
   })
 })
 
