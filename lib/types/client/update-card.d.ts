@@ -29,11 +29,13 @@ export type UpdateCardProps = {
     onBusyChange: (busy: boolean) => void;
     /** Tells the sibling service-control card to highlight its restart button. */
     onRestartAttention: (attention: boolean) => void;
-    /** Shared card wrapper style from `AuthSection`. */
-    cardStyle: CSSProperties;
-    /** Shared button base style from `AuthSection`. */
-    buttonStyle: CSSProperties;
+    /** Reports whether an update is currently available (drives the tab NEW badge). */
+    onUpdateAvailable?: (available: boolean) => void;
+    /** Optional legacy shared card wrapper style from `AuthSection`. */
+    cardStyle?: CSSProperties;
+    /** Optional legacy shared button base style from `AuthSection`. */
+    buttonStyle?: CSSProperties;
 };
-export declare function UpdateCard({ takePrefetch, disabled, onBusyChange, onRestartAttention, cardStyle, buttonStyle, }: UpdateCardProps): ReactElement;
+export declare function UpdateCard({ takePrefetch, disabled, onBusyChange, onRestartAttention, onUpdateAvailable, }: UpdateCardProps): ReactElement;
 /** Prefetch at bundle load, mirroring `startPrefetch` in `src/client/index.tsx`. */
 export declare function startUpdatePrefetch(): () => UpdatePrefetch;

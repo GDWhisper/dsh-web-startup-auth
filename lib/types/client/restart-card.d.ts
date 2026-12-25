@@ -54,10 +54,10 @@ export type RestartCardProps = {
     disabled: boolean;
     /** Reports when this card starts or stops holding the tab-wide busy lock. */
     onBusyChange: (busy: boolean) => void;
-    /** Shared card wrapper style from `AuthSection`. */
-    cardStyle: CSSProperties;
-    /** Shared button base style from `AuthSection`. */
-    buttonStyle: CSSProperties;
+    /** Optional legacy shared card wrapper style from `AuthSection`. */
+    cardStyle?: CSSProperties;
+    /** Optional legacy shared button base style from `AuthSection`. */
+    buttonStyle?: CSSProperties;
     /** Highlight the restart button after an in-app plugin upgrade. */
     attention?: boolean;
 };
@@ -66,4 +66,4 @@ export type RestartCardProps = {
  * confirmation popovers for restart and stop, and bounded recovery polling
  * until the server returns after a restart.
  */
-export declare function RestartCard({ takePrefetch, disabled, onBusyChange, cardStyle, buttonStyle, attention, }: RestartCardProps): ReactElement;
+export declare function RestartCard({ takePrefetch, disabled, onBusyChange, attention, }: RestartCardProps): ReactElement;

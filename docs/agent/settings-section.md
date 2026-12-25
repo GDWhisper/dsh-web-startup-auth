@@ -1,6 +1,6 @@
 # 设置面板「远程&认证」标签页（前端插件 + UI 行为）
 
-> 覆盖：前端插件机制在本项目的落地、slot 注册、导航图标 DOM 替换、暗黑模式 token、后端读的预取与未知态闸门、账号卡四态、插件升级卡、服务控制卡、插件信息卡（版本/仓库）。通用前端插件知识见 `dsh-plugin-basics.md`。
+> 覆盖：前端插件机制在本项目的落地、slot 注册、导航图标 DOM 替换、分段子标签页布局与 `<style>` 注入、暗黑模式 token、后端读的预取与未知态闸门、账号四态、插件升级区块（含 `NEW` 挂牌）、服务控制区块、页底插件信息条（版本/仓库）。通用前端插件知识见 `dsh-plugin-basics.md`。
 
 ## 机制总览
 
@@ -51,8 +51,8 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 - **服务端**（`src/update.ts` + `src/plugin-update-routes.ts` + `src/plugin-update-install.ts`）：`ctx.get('pluginManager')` 惰性探测（cordis `Context.get` 无 inject 门禁，故不写进 `inject`，宿主无服务时降级 `unsupported`）；纯函数 `compareVersions` / `registryPlan` / `pickUpdateTarget` / `isRegistrySpec` / `bundleEligibility` 直接移植自 dsh-ntr；`check()` 按宿主 registry 链查 npm packument，只提供稳定未 deprecated 的 `x.y.z`（10min 缓存、8s 超时）；`releaseNotes(version)` 读 GitHub Releases API `tags/v<version>`，失败仅给发布页 URL。
 - **为什么不能用宿主 `updateBundle`（隔离实例实测 0.3.0-rc.2）**：`updateBundle` 在 HMR 下先 `removeBundle` 再 `installBundle`。本插件 owns `--host 0.0.0.0` / `::` 的 startup 入口，卸载瞬间 stock `web-app/startup` 恢复并拒绝通配地址（`program.error`），正在运行的 `dsh web` 直接退出，安装无法完成且 profile 的 `dsh.profile.bundles` 停在半卸载状态。因此 `apply(version)` 改为注入 `createProfileInstaller(ctx)`，在 `profileContext.dir` 执行 `pnpm add dsh-web-startup-auth@<version>`（可带 `--registry=<answering base>`，execFile 无 shell、version 受 `STABLE_SEMVER` 约束），**不触发 HMR 卸载**，成功后固定返回 `restart-required`，由用户点击「重启 dsh web」使新版本生效。实测（`--host 0.0.0.0`）：`check` → `available`、同源 `POST apply` → `restart-required`（期间 SPA 保持 200）、重启后 `check` → `current`。
 - **安全**：三条路由在 `/api/auth/*` 之外、`auth: 'required'`，注册在 `src/auth.ts` 包装 `webServer.register` 之后（dsh 0.3.0 上还叠加原生 `dsh-auth-*` cookie 准入）；`POST` 另验 `Content-Type: application/json`、`isSameOriginRequest`（Origin/Sec-Fetch-Site）、1MB 上限与 `STABLE_SEMVER` 且 `> current`，全部 `cache-control: no-store`。`apply` 会拉起 `pnpm add` 子进程，因此执行边界同样依赖会话门禁 + 同源校验 + `execFile` 无 shell + 版本/registry 白名单（无凭据 http(s) URL），只改 profile 依赖、不触碰系统或宿主包目录。
-- **前端**：`startUpdatePrefetch()` 与其余读一样在模块顶层预取（见上「预取」节）；`PluginUpdateClient` 做 10min TTL、共享 in-flight、`applying` 防重入与 `generation` 丢弃晚到 check；网络中断（响应未到）落 `restart-required` 并清 `installed`，而 400/403/415/503 等预检拒绝落 `failed`/`unsupported`，不误判成「可能已装上」。发布说明按 `---` 选中文/英文半，用 React 元素做极简 markdown 渲染（仅 http(s) 链接，**禁止 `dangerouslySetInnerHTML`**）。
-- **升级后联动**：`applied` / `restart-required` 时给紧邻的 `<RestartCard>` 传入 `attention={true}`（高亮边框 + 提示「插件已更新，请点击『重启 dsh web』使新版本生效」），**不自动重启**。`source-install`（含本机 `link:` 开发安装）、`managed`、`unsupported` 只展示提示并禁用升级按钮，不触碰本地文件。
+- **前端**：`startUpdatePrefetch()` 与其余读一样在模块顶层预取（见上「预取」节）；`PluginUpdateClient` 做 10min TTL、共享 in-flight、`applying` 防重入与 `generation` 丢弃晚到 check；网络中断（响应未到）落 `restart-required` 并清 `installed`，而 400/403/415/503 等预检拒绝落 `failed`/`unsupported`，不误判成「可能已装上」。发布说明按 `---` 选中文/英文半，用 React 元素做极简 markdown 渲染（仅 http(s) 链接，**禁止 `dangerouslySetInnerHTML`**）。当 `state.status === 'available'` 时，通过 `onUpdateAvailable(true)` 通知父组件在「更新与服务」标签旁显示 **`NEW` 挂牌**。
+- **升级后联动**：`applied` / `restart-required` 时给紧邻的 `<RestartCard>` 传入 `attention={true}`（警示边框 + 警示横幅「插件已更新，请点击『重启 dsh web』使新版本生效」并在「更新与服务」标签旁显示琥珀色圆点），**不自动重启**。`source-install`（含本机 `link:` 开发安装）、`managed`、`unsupported` 只展示提示并禁用升级按钮，不触碰本地文件。
 
 ## 服务控制卡片（`src/client/restart-card.tsx`）
 
@@ -82,9 +82,16 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 
 **观察哨**：上游若给 `settings.section` 加原生 `icon` 字段、改 `navIcon` 的 id 判定、或改了行结构（span/按钮嵌套、文案来源），这段就要跟着换或删掉。文案常量 `SECTION_LABEL` 与注册 `label` 共用，别分叉。
 
-## 暗黑模式（issue #25）
+## 布局与暗黑模式（issue #25；分段子标签页改造 2026-12-25）
 
-标签页样式**不硬编码颜色**，全部走 shell 主题 token——`--dsw-alias-*` / `--dsw-specific-*`（定义于 ui-theme 的 `styles/design-platform.css`，随 `body[data-ds-dark-theme]` 明暗翻转；字面量仅作无主题组合时的浅色回退）。用到的 token：`bg-layer-1`（卡片）/ `bg-layer-2`（服务控制确认弹窗）/ `bg-overlay`（开关关闭态）/ `border-l2`/`border-l3`/`label-primary`/`label-secondary`/`label-tertiary`/`button-info-fill`（品牌蓝，明 deepseek-500 暗 400）/`alias-link`（插件信息卡的仓库链接，明 deepseek-500 暗 400）/`state-error-primary`/`state-success-primary`/`specific-input-major`（输入框）/`specific-menu`（退出确认浮层）。
+标签页采用**分段子标签页（Segmented Tabs）**布局（`max-width: 580px`）：
+
+- 简洁页头 + 水平分段控制器（`role="tablist"`，支持 `ArrowLeft` / `ArrowRight` 切换）：**账号与安全** / **更新与服务**。两个 `tabpanel` 通过 `hidden` 常驻挂载，确保打开面板即可消费预取、在「更新与服务」旁立即显示 **`NEW` 挂牌**（有可用更新时）与琥珀色圆点（待重启时），且切换标签不丢失展开状态或重复发请求。
+- 「账号与安全」使用低嵌套平面行布局（左文案 / 右控件），分为「账号」（身份与退出确认气泡、行内展开修改用户名/修改密码）与「认证策略」（本机登录校验、登录拼图验证、会话有效期）。
+- 「更新与服务」整合 `<UpdateCard>` 与 `<RestartCard>`，区分可逆操作（「重启 dsh web」，警示描边）与危险操作（「停止 dsh web」/「退出登录」，红色描边）。
+- 样式通过 `ensureSettingsStyles()` 幂等注入 `<style id="dsh-wsa-settings-styles">`（全部类名前缀 `.dsh-wsa-`，无外部 CSS 文件），提供 `:hover` / `:active` / `:focus-visible` 与过渡反馈。
+
+标签页样式**不硬编码颜色**，全部走 shell 主题 token——`--dsw-alias-*` / `--dsw-specific-*`（定义于 ui-theme 的 `styles/design-platform.css`，随 `body[data-ds-dark-theme]` 明暗翻转；字面量仅作无主题组合时的浅色回退）。用到的 token：`bg-layer-1`（卡片/激活标签）/ `bg-layer-2`（分段控制器底槽、确认气泡、行内表单与发布说明框）/ `bg-overlay`（开关关闭态）/ `border-l2`/`border-l3`/`label-primary`/`label-secondary`/`label-tertiary`/`button-info-fill`（品牌蓝、开关开启态、`NEW` 挂牌）/ `alias-link`（发布说明与仓库链接）/ `state-error-primary`/`state-success-primary`/`state-warning-primary`（升级待重启联动与重启警示按钮）/ `specific-input-major`（输入框与下拉框），配合 `color-mix()` 派生柔和语义底色与悬停态。
 
 **观察哨**：上游若改名/删除这些 token 或把 token 挪进 shadow DOM（继承断掉则回退生效、暗色失效），需跟着调；验证方式可参照 ui-theme 的 token 表在静态 harness 里渲染 `AuthSection` 对比明暗两态。
 

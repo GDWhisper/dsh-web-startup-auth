@@ -11,8 +11,8 @@ import type { Context } from '@deepseek-ai/cordis'
 // Type-only: pulls the shell's SlotMap merge (the 'settings.section' entry).
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { CSSProperties, ReactElement } from 'react'
-import { useCallback, useEffect, useState } from 'react'
+import type { KeyboardEvent, ReactElement } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 // Inlined by tsdown (dependency-free constants module shared with the node half).
 import { SESSION_MAX_AGE_CHOICES } from '../session-limits.ts'
 import { readRestartStatus, RestartCard } from './restart-card.tsx'
@@ -387,14 +387,819 @@ function installAuthNavIcon(): void {
   schedule()
 }
 
+/** Style element id for the injected settings stylesheet. */
+const SETTINGS_STYLE_ID = 'dsh-wsa-settings-styles'
+
+/**
+ * Scoped stylesheet for the "远程&认证" settings section (Plan C: segmented tabs).
+ * Uses only real host design tokens (`--dsw-alias-*`, `--dsw-specific-*`) with
+ * `color-mix()` and `body[data-ds-dark-theme]` derivations so light and dark
+ * modes stay cohesive without extra build steps.
+ */
+const SETTINGS_STYLES_CSS = `
+.dsh-wsa-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-width: 580px;
+  width: 100%;
+  box-sizing: border-box;
+  color: var(--dsw-alias-label-primary, #1f2329);
+}
+
+.dsh-wsa-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dsh-wsa-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+  color: var(--dsw-alias-label-primary, #1f2329);
+}
+
+.dsh-wsa-subtitle {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary, #646a73);
+}
+
+.dsh-wsa-tabs {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--dsw-alias-bg-layer-2, #f2f3f5);
+  border: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+body[data-ds-dark-theme] .dsh-wsa-tabs {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2, #25272c) 90%, #000 10%);
+}
+
+.dsh-wsa-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #4e5969);
+  font-size: 13px;
+  font-weight: 500;
+  font-family: inherit;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.dsh-wsa-tab:hover:not([aria-selected="true"]) {
+  color: var(--dsw-alias-label-primary, #1f2329);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1, #ffffff) 48%, transparent);
+}
+
+body[data-ds-dark-theme] .dsh-wsa-tab:hover:not([aria-selected="true"]) {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary, #ffffff) 8%, transparent);
+}
+
+.dsh-wsa-tab[aria-selected="true"] {
+  background: var(--dsw-alias-bg-layer-1, #ffffff);
+  color: var(--dsw-alias-label-primary, #1f2329);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+body[data-ds-dark-theme] .dsh-wsa-tab[aria-selected="true"] {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.36);
+}
+
+.dsh-wsa-tab:focus-visible {
+  outline: 2px solid var(--dsw-alias-button-info-fill, #4d6bfe);
+  outline-offset: 1px;
+}
+
+.dsh-wsa-tab-new {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5px 5.5px;
+  border-radius: 999px;
+  background: var(--dsw-alias-button-info-fill, #4d6bfe);
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+}
+
+.dsh-wsa-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-warning-primary, #d48806);
+  flex-shrink: 0;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 22%, transparent);
+}
+
+.dsh-wsa-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.dsh-wsa-panel[hidden] {
+  display: none;
+}
+
+.dsh-wsa-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dsh-wsa-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 26px;
+  padding: 0 2px;
+}
+
+.dsh-wsa-group-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--dsw-alias-label-secondary, #4e5969);
+}
+
+.dsh-wsa-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-1, #ffffff);
+  border: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.dsh-wsa-list--attention {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 52%, var(--dsw-alias-border-l3, #e5e6eb));
+}
+
+.dsh-wsa-row,
+.dsh-wsa-row-stack {
+  padding: 14px 16px;
+  box-sizing: border-box;
+}
+
+.dsh-wsa-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.dsh-wsa-row-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dsh-wsa-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.dsh-wsa-list > .dsh-wsa-row + .dsh-wsa-row,
+.dsh-wsa-list > .dsh-wsa-row + .dsh-wsa-row-stack,
+.dsh-wsa-list > .dsh-wsa-row-stack + .dsh-wsa-row,
+.dsh-wsa-list > .dsh-wsa-row-stack + .dsh-wsa-row-stack {
+  border-top: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+}
+
+.dsh-wsa-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dsh-wsa-row-label {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-primary, #1f2329);
+}
+
+.dsh-wsa-row-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary, #646a73);
+}
+
+.dsh-wsa-row-hint {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dsw-alias-label-tertiary, #646a73);
+}
+
+.dsh-wsa-row-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.dsh-wsa-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dsh-wsa-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  font-size: 13px;
+  font-weight: 500;
+  font-family: inherit;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, opacity 150ms ease, transform 80ms ease;
+}
+
+.dsh-wsa-btn--sm {
+  height: 28px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+
+.dsh-wsa-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.dsh-wsa-btn:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.dsh-wsa-btn:focus-visible {
+  outline: 2px solid var(--dsw-alias-button-info-fill, #4d6bfe);
+  outline-offset: 2px;
+}
+
+.dsh-wsa-btn--primary {
+  background: var(--dsw-alias-button-info-fill, #4d6bfe);
+  color: #ffffff;
+}
+
+.dsh-wsa-btn--primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-button-info-fill, #4d6bfe) 88%, #000000);
+}
+
+body[data-ds-dark-theme] .dsh-wsa-btn--primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-button-info-fill, #4d6bfe) 88%, #ffffff);
+}
+
+.dsh-wsa-btn--outline {
+  background: transparent;
+  border-color: var(--dsw-alias-border-l2, #d0d3d6);
+  color: var(--dsw-alias-label-primary, #1f2329);
+}
+
+.dsh-wsa-btn--outline:hover:not(:disabled) {
+  background: var(--dsw-alias-bg-layer-2, #f2f3f5);
+  border-color: color-mix(in srgb, var(--dsw-alias-border-l2, #d0d3d6) 72%, var(--dsw-alias-label-primary, #1f2329));
+}
+
+.dsh-wsa-btn--subtle {
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #4e5969);
+  padding: 0 8px;
+}
+
+.dsh-wsa-btn--subtle:hover:not(:disabled) {
+  background: var(--dsw-alias-bg-layer-2, #f2f3f5);
+  color: var(--dsw-alias-label-primary, #1f2329);
+}
+
+.dsh-wsa-btn--warn-outline {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 55%, var(--dsw-alias-border-l2, #d0d3d6));
+  color: var(--dsw-alias-state-warning-primary, #d48806);
+}
+
+.dsh-wsa-btn--warn-outline:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 10%, transparent);
+  border-color: var(--dsw-alias-state-warning-primary, #d48806);
+}
+
+.dsh-wsa-btn--warn-outline.is-attention {
+  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 12%, transparent);
+  border-color: var(--dsw-alias-state-warning-primary, #d48806);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 18%, transparent);
+}
+
+.dsh-wsa-btn--warn {
+  background: var(--dsw-alias-state-warning-primary, #d48806);
+  color: #ffffff;
+}
+
+.dsh-wsa-btn--warn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 86%, #000000);
+}
+
+.dsh-wsa-btn--danger-outline {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d4380d) 55%, var(--dsw-alias-border-l2, #d0d3d6));
+  color: var(--dsw-alias-state-error-primary, #d4380d);
+}
+
+.dsh-wsa-btn--danger-outline:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d4380d) 10%, transparent);
+  border-color: var(--dsw-alias-state-error-primary, #d4380d);
+}
+
+.dsh-wsa-btn--danger {
+  background: var(--dsw-alias-state-error-primary, #d4380d);
+  color: #ffffff;
+}
+
+.dsh-wsa-btn--danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d4380d) 86%, #000000);
+}
+
+.dsh-wsa-link {
+  color: var(--dsw-alias-link, #4d6bfe);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  transition: opacity 150ms ease;
+}
+
+.dsh-wsa-link:hover {
+  text-decoration: underline;
+  opacity: 0.9;
+}
+
+.dsh-wsa-link:focus-visible {
+  outline: 2px solid var(--dsw-alias-button-info-fill, #4d6bfe);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.dsh-wsa-chevron {
+  color: currentColor;
+  transition: transform 180ms ease;
+  transform-origin: center;
+  flex-shrink: 0;
+}
+
+.dsh-wsa-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.dsh-wsa-switch {
+  position: relative;
+  display: inline-flex;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-overlay, #c4c7cc);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 180ms ease, opacity 150ms ease;
+}
+
+.dsh-wsa-switch.is-on {
+  background: var(--dsw-alias-button-info-fill, #4d6bfe);
+}
+
+.dsh-wsa-switch.is-disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.dsh-wsa-switch-input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.dsh-wsa-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.dsh-wsa-switch.is-on .dsh-wsa-switch-thumb {
+  transform: translateX(16px);
+}
+
+.dsh-wsa-switch:has(.dsh-wsa-switch-input:focus-visible) {
+  outline: 2px solid var(--dsw-alias-button-info-fill, #4d6bfe);
+  outline-offset: 2px;
+}
+
+.dsh-wsa-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2, #f7f8fa);
+  border: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+  animation: dsh-wsa-fade-slide 160ms ease;
+}
+
+@keyframes dsh-wsa-fade-slide {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.dsh-wsa-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary, #4e5969);
+}
+
+.dsh-wsa-input,
+.dsh-wsa-select {
+  box-sizing: border-box;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--dsw-alias-border-l2, #d0d3d6);
+  border-radius: 7px;
+  font-size: 13px;
+  font-family: inherit;
+  background: var(--dsw-specific-input-major, #ffffff);
+  color: var(--dsw-alias-label-primary, #1f2329);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.dsh-wsa-input {
+  width: 100%;
+}
+
+.dsh-wsa-input:hover:not(:disabled),
+.dsh-wsa-select:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--dsw-alias-border-l2, #d0d3d6) 65%, var(--dsw-alias-label-primary, #1f2329));
+}
+
+.dsh-wsa-input:focus-visible,
+.dsh-wsa-select:focus-visible {
+  outline: none;
+  border-color: var(--dsw-alias-button-info-fill, #4d6bfe);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-button-info-fill, #4d6bfe) 20%, transparent);
+}
+
+.dsh-wsa-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.dsh-wsa-select {
+  width: auto;
+  height: 30px;
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 0 28px 0 10px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.dsh-wsa-select:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.dsh-wsa-select-chevron {
+  position: absolute;
+  right: 8px;
+  display: inline-flex;
+  pointer-events: none;
+  color: var(--dsw-alias-label-secondary, #4e5969);
+}
+
+.dsh-wsa-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.dsh-wsa-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  border: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+  background: var(--dsw-alias-bg-layer-2, #f7f8fa);
+  color: var(--dsw-alias-label-primary, #1f2329);
+}
+
+.dsh-wsa-notice-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.dsh-wsa-notice--success {
+  color: var(--dsw-alias-state-success-primary, #237804);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #237804) 8%, var(--dsw-alias-bg-layer-1, #ffffff));
+  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #237804) 26%, transparent);
+}
+
+.dsh-wsa-notice--error {
+  color: var(--dsw-alias-state-error-primary, #d4380d);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d4380d) 8%, var(--dsw-alias-bg-layer-1, #ffffff));
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d4380d) 26%, transparent);
+}
+
+.dsh-wsa-notice--warning {
+  color: var(--dsw-alias-state-warning-primary, #d48806);
+  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 10%, var(--dsw-alias-bg-layer-1, #ffffff));
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 30%, transparent);
+}
+
+.dsh-wsa-notice--info {
+  color: var(--dsw-alias-link, #4d6bfe);
+  background: color-mix(in srgb, var(--dsw-alias-button-info-fill, #4d6bfe) 8%, var(--dsw-alias-bg-layer-1, #ffffff));
+  border-color: color-mix(in srgb, var(--dsw-alias-button-info-fill, #4d6bfe) 24%, transparent);
+}
+
+.dsh-wsa-notice--callout {
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+}
+
+.dsh-wsa-notice-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary, #1f2329);
+}
+
+.dsh-wsa-popover-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.dsh-wsa-popover {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 0;
+  z-index: 20;
+  min-width: 248px;
+  max-width: min(300px, calc(100vw - 48px));
+  padding: 12px 14px;
+  background: var(--dsw-alias-bg-layer-2, #ffffff);
+  border: 1px solid var(--dsw-alias-border-l2, #d0d3d6);
+  border-radius: 9px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+
+body[data-ds-dark-theme] .dsh-wsa-popover {
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.48);
+}
+
+.dsh-wsa-popover--right {
+  left: auto;
+  right: 0;
+}
+
+.dsh-wsa-popover-arrow {
+  position: absolute;
+  top: -6px;
+  left: 24px;
+  width: 10px;
+  height: 10px;
+  background: var(--dsw-alias-bg-layer-2, #ffffff);
+  border-left: 1px solid var(--dsw-alias-border-l2, #d0d3d6);
+  border-top: 1px solid var(--dsw-alias-border-l2, #d0d3d6);
+  transform: rotate(45deg);
+}
+
+.dsh-wsa-popover--right .dsh-wsa-popover-arrow {
+  left: auto;
+  right: 24px;
+}
+
+.dsh-wsa-popover-text {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary, #1f2329);
+  margin-bottom: 10px;
+}
+
+.dsh-wsa-popover-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.dsh-wsa-status-text--success {
+  color: var(--dsw-alias-state-success-primary, #237804);
+}
+
+.dsh-wsa-status-text--error {
+  color: var(--dsw-alias-state-error-primary, #d4380d);
+}
+
+.dsh-wsa-status-text--muted {
+  color: var(--dsw-alias-label-tertiary, #646a73);
+}
+
+.dsh-wsa-confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 8%, var(--dsw-alias-bg-layer-2, #f7f8fa));
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 28%, transparent);
+}
+
+.dsh-wsa-confirm-text {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--dsw-alias-label-primary, #1f2329);
+  flex: 1 1 220px;
+}
+
+.dsh-wsa-notes-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2, #f7f8fa);
+  border: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--dsw-alias-label-primary, #1f2329);
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.dsh-wsa-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+  padding-top: 14px;
+  border-top: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+  font-size: 12.5px;
+  color: var(--dsw-alias-label-tertiary, #646a73);
+}
+
+.dsh-wsa-footer-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 520px) {
+  .dsh-wsa-row,
+  .dsh-wsa-row-main {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .dsh-wsa-row-control {
+    align-self: flex-start;
+  }
+
+  .dsh-wsa-popover--right {
+    left: 0;
+    right: auto;
+    min-width: min(248px, calc(100vw - 48px));
+  }
+
+  .dsh-wsa-popover--right .dsh-wsa-popover-arrow {
+    left: 24px;
+    right: auto;
+  }
+
+  .dsh-wsa-btn-group > :last-child .dsh-wsa-popover--right {
+    left: auto;
+    right: 0;
+  }
+
+  .dsh-wsa-btn-group > :last-child .dsh-wsa-popover--right .dsh-wsa-popover-arrow {
+    left: auto;
+    right: 24px;
+  }
+}
+`
+
+/** Idempotently injects the scoped settings stylesheet into `document.head`. */
+function ensureSettingsStyles(): void {
+  if (typeof document === 'undefined') return
+  if (document.getElementById(SETTINGS_STYLE_ID)) return
+  const style = document.createElement('style')
+  style.id = SETTINGS_STYLE_ID
+  style.textContent = SETTINGS_STYLES_CSS
+  document.head.appendChild(style)
+}
+
 /** Transient message state (kind drives the color; owner picks the row that shows it). */
 type Notice = { kind: 'ok' | 'error'; text: string; owner: 'username' | 'password' | 'account' | 'policy' | 'sessionMaxAge' | 'challenge' }
+
+/** Small inline semantic icon for notices. */
+function NoticeIcon({ kind }: { kind: 'ok' | 'error' }): ReactElement {
+  if (kind === 'ok') {
+    return (
+      <svg className="dsh-wsa-notice-icon" width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.2" stroke="currentColor" strokeWidth="1.4" />
+        <path d="M5.2 8.1 L7.1 10 L10.9 6.1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    )
+  }
+  return (
+    <svg className="dsh-wsa-notice-icon" width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.2" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M8 4.8 V8.7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <circle cx="8" cy="11.1" r="0.8" fill="currentColor" />
+    </svg>
+  )
+}
+
+/** Accordion chevron drawn as a symmetric SVG so it rotates about its true visual center. */
+function Chevron({ up }: { up: boolean }): ReactElement {
+  return (
+    <svg
+      width={13}
+      height={13}
+      viewBox="0 0 14 14"
+      aria-hidden="true"
+      className={`dsh-wsa-chevron${up ? ' is-open' : ''}`}
+    >
+      <path d="M3 5 L7 9 L11 5" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+type SettingsTabId = 'account' | 'system'
 
 /**
  * GitHub mark for the about card's repository row.
  *
  * A mark plus the word "GitHub" identifies the destination without printing the
- * address: the URL is long, wraps badly in the 460px card, and reads as noise
+ * address: the URL is long, wraps badly in the 580px panel, and reads as noise
  * next to a version number. `currentColor` keeps it on the theme's link color;
  * `aria-hidden` leaves the link's own label to describe the target.
  */
@@ -458,18 +1263,52 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
   const [restartBusy, setRestartBusy] = useState(false)
   const [updateBusy, setUpdateBusy] = useState(false)
   const [restartAttention, setRestartAttention] = useState(false)
+  const [hasUpdate, setHasUpdate] = useState(false)
+  const [activeTab, setActiveTab] = useState<SettingsTabId>('account')
+  const accountTabRef = useRef<HTMLButtonElement | null>(null)
+  const systemTabRef = useRef<HTMLButtonElement | null>(null)
+  const flashTimerRef = useRef<number | undefined>(undefined)
   const busy = authBusy || restartBusy || updateBusy
   const [notice, setNotice] = useState<Notice | undefined>(undefined)
   const [confirmingSignOut, setConfirmingSignOut] = useState(false)
   /** Which edit form (if any) is expanded; both start collapsed. */
   const [expanded, setExpanded] = useState<null | 'username' | 'password'>(null)
 
-  const flash = useCallback((notice: Notice | undefined) => {
-    setNotice(notice)
-    if (notice !== undefined) {
-      setTimeout(() => setNotice(undefined), MESSAGE_MS)
+  useEffect(() => {
+    ensureSettingsStyles()
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== undefined) {
+        window.clearTimeout(flashTimerRef.current)
+        flashTimerRef.current = undefined
+      }
     }
   }, [])
+
+  const flash = useCallback((nextNotice: Notice | undefined) => {
+    if (flashTimerRef.current !== undefined) {
+      window.clearTimeout(flashTimerRef.current)
+      flashTimerRef.current = undefined
+    }
+    setNotice(nextNotice)
+    if (nextNotice !== undefined) {
+      flashTimerRef.current = window.setTimeout(() => {
+        flashTimerRef.current = undefined
+        setNotice(undefined)
+      }, MESSAGE_MS)
+    }
+  }, [])
+
+  const handleTabKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    event.preventDefault()
+    const next: SettingsTabId = activeTab === 'account' ? 'system' : 'account'
+    setActiveTab(next)
+    if (next === 'account') accountTabRef.current?.focus()
+    else systemTabRef.current?.focus()
+  }, [activeTab])
 
   const signOut = useCallback(async () => {
     setAuthBusy(true)
@@ -641,528 +1480,506 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
     }
   }, [newUsername, usernamePassword, flash, setUsername])
 
-  /** Colors use the shell's theme tokens (ui-theme design-platform.css), which
-   * flip via body[data-ds-dark-theme]; the literals are light fallbacks for
-   * compositions where the theme stylesheet is absent. */
-  const inputStyle: CSSProperties = {
-    width: '100%',
-    boxSizing: 'border-box',
-    padding: '8px 10px',
-    border: '1px solid var(--dsw-alias-border-l2, #d9d9d9)',
-    borderRadius: 6,
-    fontSize: 14,
-    fontFamily: 'inherit',
-    background: 'var(--dsw-specific-input-major, #ffffff)',
-    color: 'var(--dsw-alias-label-primary, #333)',
-  }
-  const buttonStyle: CSSProperties = {
-    padding: '8px 16px',
-    borderRadius: 6,
-    fontSize: 14,
-    fontFamily: 'inherit',
-    cursor: 'pointer',
-    border: '1px solid transparent',
-  }
-  /** Card wrapper so the four settings blocks read as visually distinct units. */
-  const cardStyle: CSSProperties = {
-    border: '1px solid var(--dsw-alias-border-l2, #e5e5e5)',
-    borderRadius: 10,
-    padding: '18px 20px',
-    background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
-    boxShadow: '0 1px 2px rgba(0, 0, 0, 0.04)',
-  }
-  /** Text-button look used to expand/collapse the username / password forms. */
-  const linkStyle: CSSProperties = {
-    background: 'none',
-    border: 'none',
-    color: 'var(--dsw-alias-button-info-fill, #4d6bfe)',
-    fontSize: 13,
-    cursor: 'pointer',
-    padding: 0,
-    fontFamily: 'inherit',
-  }
-  /** Accordion chevron drawn as a symmetric SVG so it rotates about its true
-   * visual center (a border-drawn chevron's mass sits at the corner, which
-   * drifts when rotated around the box center). */
-  const Chevron = ({ up }: { up: boolean }): ReactElement => (
-    <svg
-      width={14}
-      height={14}
-      viewBox="0 0 14 14"
-      aria-hidden
-      style={{ color: 'var(--dsw-alias-label-secondary, #333)', transform: up ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.2s ease', transformOrigin: 'center' }}
-    >
-      <path d="M3 5 L7 9 L11 5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
-
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 460 }}>
-      {needsRegistration && (
-        <section style={{ ...cardStyle, borderColor: 'var(--dsw-alias-state-error-primary, #d4380d)' }}>
-          <h2 style={{ fontSize: 16, fontWeight: 600, margin: '0 0 12px', color: 'var(--dsw-alias-label-primary, #333)' }}>尚未设置管理员账号</h2>
-          <button
-            type="button"
-            onClick={() => { window.location.href = '/login' }}
-            style={{ ...buttonStyle, background: 'var(--dsw-alias-button-info-fill, #4d6bfe)', color: '#ffffff' }}
-          >
-            前往设置管理员账号
-          </button>
-        </section>
-      )}
+    <div className="dsh-wsa-wrap">
+      <header className="dsh-wsa-header">
+        <h1 className="dsh-wsa-title">远程&amp;认证</h1>
+        <p className="dsh-wsa-subtitle">管理管理员账号、登录保护策略与服务运行状态。</p>
+      </header>
 
-      {!needsRegistration && (
-        <>
-        <section style={cardStyle}>
-          <h2 style={{ fontSize: 16, fontWeight: 600, margin: '0 0 4px', color: 'var(--dsw-alias-label-primary, #333)' }}>账号</h2>
-          {/* The identity line exists only once a read answered: while the
-              state is unknown there is no name to show, and the "管理员"
-              fallback would itself be an unfounded claim. */}
-          {!statusUnknown && (
-            <p style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary, #666)', margin: '0 0 12px' }}>
-              {signedIn
-                ? `当前登录：${username ?? '管理员'}`
-                : `管理员账号：${username ?? '管理员'}`}
-            </p>
+      <div
+        className="dsh-wsa-tabs"
+        role="tablist"
+        aria-label="远程&认证分区"
+        onKeyDown={handleTabKeyDown}
+      >
+        <button
+          ref={accountTabRef}
+          id="dsh-wsa-tab-account"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'account'}
+          aria-controls="dsh-wsa-panel-account"
+          tabIndex={activeTab === 'account' ? 0 : -1}
+          className="dsh-wsa-tab"
+          onClick={() => setActiveTab('account')}
+        >
+          账号与安全
+        </button>
+        <button
+          ref={systemTabRef}
+          id="dsh-wsa-tab-system"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'system'}
+          aria-controls="dsh-wsa-panel-system"
+          tabIndex={activeTab === 'system' ? 0 : -1}
+          className="dsh-wsa-tab"
+          onClick={() => setActiveTab('system')}
+        >
+          <span>更新与服务</span>
+          {hasUpdate && (
+            <span className="dsh-wsa-tab-new" aria-label="有可用更新">NEW</span>
           )}
-          {failed ? (
-            <p style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary, #666)', margin: 0 }}>
-              无法读取登录状态，请重新打开此设置页。
-            </p>
-          ) : statusUnknown ? (
-            <p style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary, #666)', margin: 0 }}>
-              正在读取登录状态…
-            </p>
-          ) : signedIn ? (
-          <div style={{ position: 'relative', display: 'inline-block' }}>
+          {restartAttention && (
+            <span className="dsh-wsa-tab-dot" aria-label="需要重启" title="需要重启" />
+          )}
+        </button>
+      </div>
+
+      {/* Both panels stay mounted (toggled with `hidden`) so UpdateCard and
+          RestartCard consume their prefetches immediately on first open, the
+          NEW badge appears on Tab 1 right away, and switching tabs preserves
+          expanded release notes and restart-attention state. */}
+      <div
+        id="dsh-wsa-panel-account"
+        role="tabpanel"
+        aria-labelledby="dsh-wsa-tab-account"
+        hidden={activeTab !== 'account'}
+        className="dsh-wsa-panel"
+      >
+        {needsRegistration && (
+          <div className="dsh-wsa-notice dsh-wsa-notice--error dsh-wsa-notice--callout" role="alert">
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, minWidth: 0 }}>
+              <NoticeIcon kind="error" />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span className="dsh-wsa-notice-title">尚未设置管理员账号</span>
+                <span>请先完成首次注册，再开启本机登录校验或拼图验证。</span>
+              </div>
+            </div>
             <button
               type="button"
-              onClick={() => setConfirmingSignOut(true)}
-              disabled={busy}
-              style={{ ...buttonStyle, background: 'none', borderColor: 'var(--dsw-alias-state-error-primary, #d4380d)', color: 'var(--dsw-alias-state-error-primary, #d4380d)' }}
+              onClick={() => { window.location.href = '/login' }}
+              className="dsh-wsa-btn dsh-wsa-btn--primary dsh-wsa-btn--sm"
             >
-              退出登录
+              前往设置管理员账号
             </button>
-            {confirmingSignOut && (
-              <div
-                role="alertdialog"
-                aria-label="确认退出登录"
-                style={{
-                  position: 'absolute',
-                  top: 'calc(100% + 10px)',
-                  left: 0,
-                  zIndex: 10,
-                  minWidth: 260,
-                  padding: '12px 14px',
-                  background: 'var(--dsw-alias-bg-layer-2, #ffffff)',
-                  border: '1px solid var(--dsw-alias-border-l3, #e5e5e5)',
-                  borderRadius: 8,
-                  boxShadow: '0 4px 12px rgba(0, 0, 0, 0.12)',
-                }}
-              >
+          </div>
+        )}
+
+        {!needsRegistration && (
+          <section className="dsh-wsa-group">
+            <h2 className="dsh-wsa-group-title">账号</h2>
+            <div className="dsh-wsa-list">
+              <div className="dsh-wsa-row-stack">
+                <div className="dsh-wsa-row-main">
+                  <div className="dsh-wsa-row-body">
+                    {/* The identity line exists only once a read answered: while
+                        the state is unknown there is no name to show, and the
+                        "管理员" fallback would itself be an unfounded claim. */}
+                    <div className="dsh-wsa-row-label">
+                      {!statusUnknown
+                        ? signedIn
+                          ? `当前登录：${username ?? '管理员'}`
+                          : `管理员账号：${username ?? '管理员'}`
+                        : '登录状态'}
+                    </div>
+                    <p className="dsh-wsa-row-desc">
+                      {failed
+                        ? '无法读取登录状态，请重新打开此设置页。'
+                        : statusUnknown
+                          ? '正在读取登录状态…'
+                          : signedIn
+                            ? '当前浏览器已通过管理员会话认证。'
+                            : signedOut
+                              ? '当前未登录，或登录已失效。'
+                              : '本机地址免登录；需要强制登录时，打开下方「本机登录校验」开关。'}
+                    </p>
+                  </div>
+                  {!statusUnknown && signedIn && (
+                    <div className="dsh-wsa-row-control">
+                      <div className="dsh-wsa-popover-anchor">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmingSignOut(true)}
+                          disabled={busy}
+                          className="dsh-wsa-btn dsh-wsa-btn--danger-outline dsh-wsa-btn--sm"
+                        >
+                          退出登录
+                        </button>
+                        {confirmingSignOut && (
+                          <div
+                            role="alertdialog"
+                            aria-label="确认退出登录"
+                            className="dsh-wsa-popover dsh-wsa-popover--right"
+                          >
+                            <div aria-hidden="true" className="dsh-wsa-popover-arrow" />
+                            <div className="dsh-wsa-popover-text">
+                              退出登录将回到登录页
+                            </div>
+                            <div className="dsh-wsa-popover-actions">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmingSignOut(false)}
+                                disabled={busy}
+                                className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void signOut()}
+                                disabled={busy}
+                                className="dsh-wsa-btn dsh-wsa-btn--danger dsh-wsa-btn--sm"
+                              >
+                                确认退出
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {!statusUnknown && signedOut && (
+                    <div className="dsh-wsa-row-control">
+                      <button
+                        type="button"
+                        onClick={() => { window.location.href = '/login' }}
+                        className="dsh-wsa-btn dsh-wsa-btn--primary dsh-wsa-btn--sm"
+                      >
+                        前往登录
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {notice?.owner === 'account' && (
+                  <div
+                    className={`dsh-wsa-notice ${notice.kind === 'ok' ? 'dsh-wsa-notice--success' : 'dsh-wsa-notice--error'}`}
+                    role={notice.kind === 'ok' ? 'status' : 'alert'}
+                  >
+                    <NoticeIcon kind={notice.kind} />
+                    <span>{notice.text}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="dsh-wsa-row-stack">
+                <div className="dsh-wsa-row-main">
+                  <div className="dsh-wsa-row-body">
+                    <div className="dsh-wsa-row-label">修改用户名</div>
+                    <p className="dsh-wsa-row-desc">更新管理员登录用户名，需验证当前密码。</p>
+                  </div>
+                  <div className="dsh-wsa-row-control">
+                    <button
+                      type="button"
+                      onClick={() => setExpanded(expanded === 'username' ? null : 'username')}
+                      disabled={busy}
+                      aria-label={expanded === 'username' ? '收起' : '修改用户名'}
+                      aria-expanded={expanded === 'username'}
+                      className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
+                    >
+                      {expanded === 'username' ? '收起' : '修改'}
+                      <Chevron up={expanded === 'username'} />
+                    </button>
+                  </div>
+                </div>
+                {expanded === 'username' && (
+                  <form
+                    className="dsh-wsa-inline-form"
+                    onSubmit={(event) => {
+                      event.preventDefault()
+                      void changeUsername()
+                    }}
+                  >
+                    <label className="dsh-wsa-field">
+                      新用户名
+                      <input
+                        type="text"
+                        value={newUsername}
+                        onChange={(event) => setNewUsername(event.target.value)}
+                        autoComplete="username"
+                        className="dsh-wsa-input"
+                      />
+                    </label>
+                    <label className="dsh-wsa-field">
+                      当前密码
+                      <input
+                        type="password"
+                        value={usernamePassword}
+                        onChange={(event) => setUsernamePassword(event.target.value)}
+                        autoComplete="current-password"
+                        className="dsh-wsa-input"
+                      />
+                    </label>
+                    <div className="dsh-wsa-form-actions">
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="dsh-wsa-btn dsh-wsa-btn--primary dsh-wsa-btn--sm"
+                      >
+                        修改用户名
+                      </button>
+                    </div>
+                  </form>
+                )}
+                {notice?.owner === 'username' && (
+                  <div
+                    className={`dsh-wsa-notice ${notice.kind === 'ok' ? 'dsh-wsa-notice--success' : 'dsh-wsa-notice--error'}`}
+                    role={notice.kind === 'ok' ? 'status' : 'alert'}
+                  >
+                    <NoticeIcon kind={notice.kind} />
+                    <span>{notice.text}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="dsh-wsa-row-stack">
+                <div className="dsh-wsa-row-main">
+                  <div className="dsh-wsa-row-body">
+                    <div className="dsh-wsa-row-label">修改密码</div>
+                    <p className="dsh-wsa-row-desc">修改管理员登录密码，需验证当前密码。</p>
+                  </div>
+                  <div className="dsh-wsa-row-control">
+                    <button
+                      type="button"
+                      onClick={() => setExpanded(expanded === 'password' ? null : 'password')}
+                      disabled={busy}
+                      aria-label={expanded === 'password' ? '收起' : '修改密码'}
+                      aria-expanded={expanded === 'password'}
+                      className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
+                    >
+                      {expanded === 'password' ? '收起' : '修改'}
+                      <Chevron up={expanded === 'password'} />
+                    </button>
+                  </div>
+                </div>
+                {expanded === 'password' && (
+                  <form
+                    className="dsh-wsa-inline-form"
+                    onSubmit={(event) => {
+                      event.preventDefault()
+                      void changePassword()
+                    }}
+                  >
+                    <label className="dsh-wsa-field">
+                      当前密码
+                      <input
+                        type="password"
+                        value={oldPassword}
+                        onChange={(event) => setOldPassword(event.target.value)}
+                        autoComplete="current-password"
+                        className="dsh-wsa-input"
+                      />
+                    </label>
+                    <label className="dsh-wsa-field">
+                      新密码
+                      <input
+                        type="password"
+                        value={newPassword}
+                        onChange={(event) => setNewPassword(event.target.value)}
+                        autoComplete="new-password"
+                        className="dsh-wsa-input"
+                      />
+                    </label>
+                    <label className="dsh-wsa-field">
+                      确认新密码
+                      <input
+                        type="password"
+                        value={confirm}
+                        onChange={(event) => setConfirm(event.target.value)}
+                        autoComplete="new-password"
+                        className="dsh-wsa-input"
+                      />
+                    </label>
+                    <div className="dsh-wsa-form-actions">
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="dsh-wsa-btn dsh-wsa-btn--primary dsh-wsa-btn--sm"
+                      >
+                        修改密码
+                      </button>
+                    </div>
+                  </form>
+                )}
+                {notice?.owner === 'password' && (
+                  <div
+                    className={`dsh-wsa-notice ${notice.kind === 'ok' ? 'dsh-wsa-notice--success' : 'dsh-wsa-notice--error'}`}
+                    role={notice.kind === 'ok' ? 'status' : 'alert'}
+                  >
+                    <NoticeIcon kind={notice.kind} />
+                    <span>{notice.text}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+
+        <section className="dsh-wsa-group">
+          <h2 className="dsh-wsa-group-title">认证策略</h2>
+          <div className="dsh-wsa-list">
+            <div className="dsh-wsa-row-stack">
+              <div className="dsh-wsa-row-main">
+                <div className="dsh-wsa-row-body">
+                  <div className="dsh-wsa-row-label">本机登录校验</div>
+                  <p className="dsh-wsa-row-desc">
+                    {needsRegistration
+                      ? '设置管理员账号后可启用此开关：启用后本机地址也要求登录。'
+                      : loopbackLoginCheck === undefined
+                        ? '正在读取登录要求…'
+                        : '若启用，本机地址将要求登录，建议在多人共享服务器、需禁止同机其他账号免登录时启用。'}
+                  </p>
+                </div>
+                <div className="dsh-wsa-row-control">
+                  <label
+                    className={`dsh-wsa-switch${loopbackLoginCheck === true ? ' is-on' : ''}${busy || loopbackLoginCheck === undefined ? ' is-disabled' : ''}`}
+                    aria-label="本机登录校验"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={loopbackLoginCheck === true}
+                      disabled={busy || loopbackLoginCheck === undefined}
+                      onChange={(event) => void toggleLoopbackLoginCheck(event.target.checked)}
+                      className="dsh-wsa-switch-input"
+                    />
+                    <span className="dsh-wsa-switch-thumb" aria-hidden="true" />
+                  </label>
+                </div>
+              </div>
+              {notice?.owner === 'policy' && (
                 <div
-                  aria-hidden
-                  style={{
-                    position: 'absolute',
-                    top: -6,
-                    left: 28,
-                    width: 10,
-                    height: 10,
-                    background: 'var(--dsw-alias-bg-layer-2, #ffffff)',
-                    borderLeft: '1px solid var(--dsw-alias-border-l3, #e5e5e5)',
-                    borderTop: '1px solid var(--dsw-alias-border-l3, #e5e5e5)',
-                    transform: 'rotate(45deg)',
-                  }}
-                />
-                <div style={{ fontSize: 13, color: 'var(--dsw-alias-label-primary, #333)', marginBottom: 10 }}>
-                  退出登录将回到登录页
+                  className={`dsh-wsa-notice ${notice.kind === 'ok' ? 'dsh-wsa-notice--success' : 'dsh-wsa-notice--error'}`}
+                  role={notice.kind === 'ok' ? 'status' : 'alert'}
+                >
+                  <NoticeIcon kind={notice.kind} />
+                  <span>{notice.text}</span>
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmingSignOut(false)}
-                    disabled={busy}
-                    style={{ ...buttonStyle, padding: '4px 12px', background: 'none', borderColor: 'var(--dsw-alias-border-l2, #d9d9d9)', color: 'var(--dsw-alias-label-primary, #333)' }}
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void signOut()}
-                    disabled={busy}
-                    style={{ ...buttonStyle, padding: '4px 12px', background: 'var(--dsw-alias-state-error-primary, #d4380d)', color: '#ffffff' }}
-                  >
-                    确认退出
-                  </button>
+              )}
+            </div>
+
+            <div className="dsh-wsa-row-stack">
+              <div className="dsh-wsa-row-main">
+                <div className="dsh-wsa-row-body">
+                  <div className="dsh-wsa-row-label">登录拼图验证</div>
+                  <p className="dsh-wsa-row-desc">
+                    应网友要求加上了没什么用的防人机验证，有兴趣可以开启试试 XD
+                  </p>
+                  {(needsRegistration || slideVerification === undefined) && (
+                    <p className="dsh-wsa-row-hint">
+                      {needsRegistration ? '需先设置管理员账号才能开启。' : '正在读取设置…'}
+                    </p>
+                  )}
                 </div>
+                <div className="dsh-wsa-row-control">
+                  <label
+                    className={`dsh-wsa-switch${slideVerification === true ? ' is-on' : ''}${busy || slideVerification === undefined ? ' is-disabled' : ''}`}
+                    aria-label="登录拼图验证"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={slideVerification === true}
+                      disabled={busy || slideVerification === undefined}
+                      onChange={(event) => void toggleSlideVerification(event.target.checked)}
+                      className="dsh-wsa-switch-input"
+                    />
+                    <span className="dsh-wsa-switch-thumb" aria-hidden="true" />
+                  </label>
+                </div>
+              </div>
+              {notice?.owner === 'challenge' && (
+                <div
+                  className={`dsh-wsa-notice ${notice.kind === 'ok' ? 'dsh-wsa-notice--success' : 'dsh-wsa-notice--error'}`}
+                  role={notice.kind === 'ok' ? 'status' : 'alert'}
+                >
+                  <NoticeIcon kind={notice.kind} />
+                  <span>{notice.text}</span>
+                </div>
+              )}
+            </div>
+
+            {!needsRegistration && (
+              <div className="dsh-wsa-row-stack">
+                <div className="dsh-wsa-row-main">
+                  <div className="dsh-wsa-row-body">
+                    <div className="dsh-wsa-row-label">会话有效期</div>
+                    <p className="dsh-wsa-row-desc">
+                      登录后会话 cookie 的有效天数。调整后对新登录的会话生效，已登录的会话不受影响。
+                    </p>
+                  </div>
+                  <div className="dsh-wsa-row-control">
+                    {sessionMaxAgeDays === undefined ? (
+                      <span className="dsh-wsa-row-desc">正在读取…</span>
+                    ) : (
+                      <span className="dsh-wsa-select-wrap">
+                        <select
+                          aria-label="会话有效期"
+                          value={sessionMaxAgeDays}
+                          disabled={busy}
+                          onChange={(event) => void saveSessionMaxAge(Number(event.target.value))}
+                          className="dsh-wsa-select"
+                        >
+                          {SESSION_MAX_AGE_CHOICES.map((days) => (
+                            <option key={days} value={days}>{days} 天</option>
+                          ))}
+                        </select>
+                        <span className="dsh-wsa-select-chevron" aria-hidden="true">
+                          <Chevron up={false} />
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+                {notice?.owner === 'sessionMaxAge' && (
+                  <div
+                    className={`dsh-wsa-notice ${notice.kind === 'ok' ? 'dsh-wsa-notice--success' : 'dsh-wsa-notice--error'}`}
+                    role={notice.kind === 'ok' ? 'status' : 'alert'}
+                  >
+                    <NoticeIcon kind={notice.kind} />
+                    <span>{notice.text}</span>
+                  </div>
+                )}
               </div>
             )}
           </div>
-          ) : signedOut ? (
-            <>
-              <p style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary, #666)', margin: '0 0 12px' }}>
-                当前未登录，或登录已失效。
-              </p>
-              <button
-                type="button"
-                onClick={() => { window.location.href = '/login' }}
-                style={{ ...buttonStyle, background: 'var(--dsw-alias-button-info-fill, #4d6bfe)', color: '#ffffff' }}
-              >
-                前往登录
-              </button>
-            </>
-          ) : (
-            <p style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary, #666)', margin: 0 }}>
-              本机地址免登录；需要强制登录时，打开下方「登录要求」的开关。
-            </p>
-          )}
-          {notice?.owner === 'account' && (
-            <p style={{ fontSize: 13, color: notice.kind === 'ok' ? 'var(--dsw-alias-state-success-primary, #237804)' : 'var(--dsw-alias-state-error-primary, #d4380d)', margin: '8px 0 0' }}>
-              {notice.text}
-            </p>
-          )}
         </section>
+      </div>
 
-        <section style={cardStyle}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <h2 style={{ fontSize: 16, fontWeight: 600, margin: 0, color: 'var(--dsw-alias-label-primary, #333)' }}>修改用户名</h2>
-            <button
-              type="button"
-              onClick={() => setExpanded(expanded === 'username' ? null : 'username')}
-              disabled={busy}
-              aria-label={expanded === 'username' ? '收起' : '修改用户名'}
-              aria-expanded={expanded === 'username'}
-              style={{ ...linkStyle, padding: 12, margin: -12, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
-            >
-              <Chevron up={expanded === 'username'} />
-            </button>
-          </div>
-          {expanded === 'username' && (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault()
-                void changeUsername()
-              }}
-              style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 12 }}
-            >
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
-                新用户名
-                <input
-                  type="text"
-                  value={newUsername}
-                  onChange={(event) => setNewUsername(event.target.value)}
-                  autoComplete="username"
-                  style={inputStyle}
-                />
-              </label>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
-                当前密码
-                <input
-                  type="password"
-                  value={usernamePassword}
-                  onChange={(event) => setUsernamePassword(event.target.value)}
-                  autoComplete="current-password"
-                  style={inputStyle}
-                />
-              </label>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  style={{ ...buttonStyle, background: 'var(--dsw-alias-button-info-fill, #4d6bfe)', color: '#ffffff' }}
-                >
-                  修改用户名
-                </button>
-              </div>
-            </form>
-          )}
-          {notice?.owner === 'username' && (
-            <p style={{ fontSize: 13, color: notice.kind === 'ok' ? 'var(--dsw-alias-state-success-primary, #237804)' : 'var(--dsw-alias-state-error-primary, #d4380d)', margin: expanded === 'username' ? '12px 0 0' : '8px 0 0' }}>
-              {notice.text}
-            </p>
-          )}
-        </section>
+      <div
+        id="dsh-wsa-panel-system"
+        role="tabpanel"
+        aria-labelledby="dsh-wsa-tab-system"
+        hidden={activeTab !== 'system'}
+        className="dsh-wsa-panel"
+      >
+        <UpdateCard
+          takePrefetch={takeUpdatePrefetch}
+          disabled={busy}
+          onBusyChange={setUpdateBusy}
+          onRestartAttention={setRestartAttention}
+          onUpdateAvailable={setHasUpdate}
+        />
 
-        <section style={cardStyle}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <h2 style={{ fontSize: 16, fontWeight: 600, margin: 0, color: 'var(--dsw-alias-label-primary, #333)' }}>修改密码</h2>
-            <button
-              type="button"
-              onClick={() => setExpanded(expanded === 'password' ? null : 'password')}
-              disabled={busy}
-              aria-label={expanded === 'password' ? '收起' : '修改密码'}
-              aria-expanded={expanded === 'password'}
-              style={{ ...linkStyle, padding: 12, margin: -12, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
-            >
-              <Chevron up={expanded === 'password'} />
-            </button>
-          </div>
-          {expanded === 'password' && (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault()
-                void changePassword()
-              }}
-              style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 12 }}
-            >
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
-                当前密码
-                <input
-                  type="password"
-                  value={oldPassword}
-                  onChange={(event) => setOldPassword(event.target.value)}
-                  autoComplete="current-password"
-                  style={inputStyle}
-                />
-              </label>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
-                新密码
-                <input
-                  type="password"
-                  value={newPassword}
-                  onChange={(event) => setNewPassword(event.target.value)}
-                  autoComplete="new-password"
-                  style={inputStyle}
-                />
-              </label>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
-                确认新密码
-                <input
-                  type="password"
-                  value={confirm}
-                  onChange={(event) => setConfirm(event.target.value)}
-                  autoComplete="new-password"
-                  style={inputStyle}
-                />
-              </label>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  style={{ ...buttonStyle, background: 'var(--dsw-alias-button-info-fill, #4d6bfe)', color: '#ffffff' }}
-                >
-                  修改密码
-                </button>
-              </div>
-            </form>
-          )}
-          {notice?.owner === 'password' && (
-            <p style={{ fontSize: 13, color: notice.kind === 'ok' ? 'var(--dsw-alias-state-success-primary, #237804)' : 'var(--dsw-alias-state-error-primary, #d4380d)', margin: expanded === 'password' ? '12px 0 0' : '8px 0 0' }}>
-              {notice.text}
-            </p>
-          )}
-        </section>
-        </>
-      )}
-
-      <section style={cardStyle}>
-        <h2 style={{ fontSize: 16, fontWeight: 600, margin: '0 0 4px', color: 'var(--dsw-alias-label-primary, #333)' }}>登录要求</h2>
-        <p style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary, #666)', margin: '0 0 12px' }}>
-          {needsRegistration
-            ? '设置管理员账号后可启用此开关：启用后本机地址也要求登录。'
-            : loopbackLoginCheck === undefined
-              ? '正在读取登录要求…'
-              : '若启用，本机地址将要求登录，建议在多人共享服务器、需禁止同机其他账号免登录时启用。'}
-        </p>
-        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: loopbackLoginCheck === undefined ? 'default' : 'pointer', fontSize: 13 }}>
-          <span
-            style={{
-              position: 'relative',
-              width: 40,
-              height: 22,
-              borderRadius: 11,
-              background: loopbackLoginCheck === true ? 'var(--dsw-alias-button-info-fill, #4d6bfe)' : 'var(--dsw-alias-bg-overlay, #c4c4c4)',
-              opacity: loopbackLoginCheck === undefined ? 0.5 : 1,
-              transition: 'background 0.2s',
-              flexShrink: 0,
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={loopbackLoginCheck === true}
-              disabled={busy || loopbackLoginCheck === undefined}
-              onChange={(event) => void toggleLoopbackLoginCheck(event.target.checked)}
-              style={{ position: 'absolute', inset: 0, margin: 0, width: '100%', height: '100%', opacity: 0, cursor: 'inherit' }}
-            />
-            <span
-              style={{
-                position: 'absolute',
-                top: 2,
-                left: loopbackLoginCheck === true ? 20 : 2,
-                width: 18,
-                height: 18,
-                borderRadius: '50%',
-                background: '#ffffff',
-                transition: 'left 0.2s',
-                boxShadow: '0 1px 2px rgba(0, 0, 0, 0.2)',
-              }}
-            />
-          </span>
-          本机登录校验
-        </label>
-        {notice?.owner === 'policy' && (
-          <p style={{ fontSize: 13, color: notice.kind === 'ok' ? 'var(--dsw-alias-state-success-primary, #237804)' : 'var(--dsw-alias-state-error-primary, #d4380d)', margin: '8px 0 0' }}>
-            {notice.text}
-          </p>
-        )}
-      </section>
-
-      <section style={cardStyle}>
-        <h2 style={{ fontSize: 16, fontWeight: 600, margin: '0 0 4px', color: 'var(--dsw-alias-label-primary, #333)' }}>人机验证</h2>
-        <p style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary, #666)', margin: '0 0 12px' }}>
-          应网友要求加上了没什么用的防人机验证，有兴趣可以开启试试 XD
-        </p>
-        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: slideVerification === undefined ? 'default' : 'pointer', fontSize: 13 }}>
-          <span
-            style={{
-              position: 'relative',
-              width: 40,
-              height: 22,
-              borderRadius: 11,
-              background: slideVerification === true ? 'var(--dsw-alias-button-info-fill, #4d6bfe)' : 'var(--dsw-alias-bg-overlay, #c4c4c4)',
-              opacity: slideVerification === undefined ? 0.5 : 1,
-              transition: 'background 0.2s',
-              flexShrink: 0,
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={slideVerification === true}
-              disabled={busy || slideVerification === undefined}
-              onChange={(event) => void toggleSlideVerification(event.target.checked)}
-              style={{ position: 'absolute', inset: 0, margin: 0, width: '100%', height: '100%', opacity: 0, cursor: 'inherit' }}
-            />
-            <span
-              style={{
-                position: 'absolute',
-                top: 2,
-                left: slideVerification === true ? 20 : 2,
-                width: 18,
-                height: 18,
-                borderRadius: '50%',
-                background: '#ffffff',
-                transition: 'left 0.2s',
-                boxShadow: '0 1px 2px rgba(0, 0, 0, 0.2)',
-              }}
-            />
-          </span>
-          登录拼图验证
-        </label>
-        {(needsRegistration || slideVerification === undefined) && (
-          <p style={{ fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #666)', margin: '8px 0 0' }}>
-            {needsRegistration ? '需先设置管理员账号才能开启。' : '正在读取设置…'}
-          </p>
-        )}
-        {notice?.owner === 'challenge' && (
-          <p style={{ fontSize: 13, color: notice.kind === 'ok' ? 'var(--dsw-alias-state-success-primary, #237804)' : 'var(--dsw-alias-state-error-primary, #d4380d)', margin: '12px 0 0' }}>
-            {notice.text}
-          </p>
-        )}
-      </section>
-
-      {!needsRegistration && (
-        <section style={cardStyle}>
-          <h2 style={{ fontSize: 16, fontWeight: 600, margin: '0 0 4px', color: 'var(--dsw-alias-label-primary, #333)' }}>会话有效期</h2>
-          <p style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary, #666)', margin: '0 0 12px' }}>
-            登录后会话 cookie 的有效天数。调整后对新登录的会话生效，已登录的会话不受影响。
-          </p>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-            有效期
-            {sessionMaxAgeDays === undefined ? (
-              <span style={{ color: 'var(--dsw-alias-label-tertiary, #666)' }}>正在读取…</span>
-            ) : (
-              <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
-                <select
-                  value={sessionMaxAgeDays}
-                  disabled={busy}
-                  onChange={(event) => void saveSessionMaxAge(Number(event.target.value))}
-                  /* Drop the native arrow: it hugs the right edge and forces
-                     the box as wide as the longest option ("180 天"). */
-                  style={{
-                    ...inputStyle,
-                    width: 'auto',
-                    appearance: 'none',
-                    WebkitAppearance: 'none',
-                    paddingRight: 28,
-                    cursor: 'pointer',
-                  }}
-                >
-                  {SESSION_MAX_AGE_CHOICES.map((days) => (
-                    <option key={days} value={days}>{days} 天</option>
-                  ))}
-                </select>
-                <span style={{ position: 'absolute', right: 9, display: 'inline-flex', pointerEvents: 'none' }}>
-                  <Chevron up={false} />
-                </span>
-              </span>
-            )}
-          </label>
-          {notice?.owner === 'sessionMaxAge' && (
-            <p style={{ fontSize: 13, color: notice.kind === 'ok' ? 'var(--dsw-alias-state-success-primary, #237804)' : 'var(--dsw-alias-state-error-primary, #d4380d)', margin: '8px 0 0' }}>
-              {notice.text}
-            </p>
-          )}
-        </section>
-      )}
-
-      <UpdateCard
-        takePrefetch={takeUpdatePrefetch}
-        disabled={busy}
-        onBusyChange={setUpdateBusy}
-        onRestartAttention={setRestartAttention}
-        cardStyle={cardStyle}
-        buttonStyle={buttonStyle}
-      />
-
-      <RestartCard
-        takePrefetch={takeRestartStatusPrefetch}
-        disabled={busy}
-        onBusyChange={setRestartBusy}
-        cardStyle={cardStyle}
-        buttonStyle={buttonStyle}
-        attention={restartAttention}
-      />
+        <RestartCard
+          takePrefetch={takeRestartStatusPrefetch}
+          disabled={busy}
+          onBusyChange={setRestartBusy}
+          attention={restartAttention}
+        />
+      </div>
 
       {/* Static identity for issue reports: the version is the running server's
           (read from its own package.json), not a build-time copy, and the
-          repository row links out through a GitHub mark + name instead of
-          printing the URL. Rendered only once the read answered — a failed read
-          shows nothing rather than a version this server might not be running. */}
+          repository link shows a GitHub mark + name instead of the URL.
+          Rendered only once the read answered. */}
       {about !== undefined && (about.version !== undefined || about.repository !== undefined) && (
-        <section style={cardStyle}>
-          <h2 style={{ fontSize: 16, fontWeight: 600, margin: '0 0 12px', color: 'var(--dsw-alias-label-primary, #333)' }}>插件信息</h2>
-          <dl style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '6px 12px', margin: 0, fontSize: 13, lineHeight: 1.7 }}>
-            {about.version !== undefined && (
-              <>
-                <dt style={{ color: 'var(--dsw-alias-label-tertiary, #666)' }}>版本</dt>
-                <dd style={{ margin: 0, color: 'var(--dsw-alias-label-primary, #333)' }}>v{about.version}</dd>
-              </>
-            )}
-            {about.repository !== undefined && (
-              <>
-                <dt style={{ color: 'var(--dsw-alias-label-tertiary, #666)' }}>仓库</dt>
-                <dd style={{ margin: 0 }}>
-                  <a
-                    href={about.repository}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label="在 GitHub 打开本插件仓库"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      color: 'var(--dsw-alias-link, #4d6bfe)',
-                      textDecoration: 'none',
-                    }}
-                  >
-                    <GitHubMark />
-                    GitHub
-                  </a>
-                </dd>
-              </>
-            )}
-          </dl>
-        </section>
+        <footer className="dsh-wsa-footer">
+          <span className="dsh-wsa-footer-meta">
+            {about.version !== undefined ? `dsh-web-startup-auth · 版本 v${about.version}` : 'dsh-web-startup-auth'}
+          </span>
+          {about.repository !== undefined && (
+            <a
+              href={about.repository}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="在 GitHub 打开本插件仓库"
+              className="dsh-wsa-link"
+            >
+              <GitHubMark />
+              GitHub
+            </a>
+          )}
+        </footer>
       )}
     </div>
   )

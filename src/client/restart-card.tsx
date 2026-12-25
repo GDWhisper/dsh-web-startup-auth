@@ -182,40 +182,50 @@ export type RestartCardProps = {
   disabled: boolean
   /** Reports when this card starts or stops holding the tab-wide busy lock. */
   onBusyChange: (busy: boolean) => void
-  /** Shared card wrapper style from `AuthSection`. */
-  cardStyle: CSSProperties
-  /** Shared button base style from `AuthSection`. */
-  buttonStyle: CSSProperties
+  /** Optional legacy shared card wrapper style from `AuthSection`. */
+  cardStyle?: CSSProperties
+  /** Optional legacy shared button base style from `AuthSection`. */
+  buttonStyle?: CSSProperties
   /** Highlight the restart button after an in-app plugin upgrade. */
   attention?: boolean
 }
 
 type ConfirmAction = null | 'restart' | 'stop'
 
-const POPOVER_STYLE: CSSProperties = {
-  position: 'absolute',
-  top: 'calc(100% + 10px)',
-  left: 0,
-  zIndex: 10,
-  minWidth: 260,
-  maxWidth: 'min(300px, calc(100vw - 48px))',
-  padding: '12px 14px',
-  background: 'var(--dsw-alias-bg-layer-2, #ffffff)',
-  border: '1px solid var(--dsw-alias-border-l3, #e5e5e5)',
-  borderRadius: 8,
-  boxShadow: '0 4px 12px rgba(0, 0, 0, 0.12)',
-}
-
-const POPOVER_ARROW_STYLE: CSSProperties = {
-  position: 'absolute',
-  top: -6,
-  left: 28,
-  width: 10,
-  height: 10,
-  background: 'var(--dsw-alias-bg-layer-2, #ffffff)',
-  borderLeft: '1px solid var(--dsw-alias-border-l3, #e5e5e5)',
-  borderTop: '1px solid var(--dsw-alias-border-l3, #e5e5e5)',
-  transform: 'rotate(45deg)',
+function StatusIcon({ kind }: { kind: 'info' | 'warning' | 'error' | 'success' }): ReactElement {
+  if (kind === 'success') {
+    return (
+      <svg className="dsh-wsa-notice-icon" width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.2" stroke="currentColor" strokeWidth="1.4" />
+        <path d="M5.2 8.1 L7.1 10 L10.9 6.1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    )
+  }
+  if (kind === 'warning') {
+    return (
+      <svg className="dsh-wsa-notice-icon" width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M8 2.2 L14 13 H2 L8 2.2 Z" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+        <path d="M8 6.1 V9.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        <circle cx="8" cy="11.2" r="0.75" fill="currentColor" />
+      </svg>
+    )
+  }
+  if (kind === 'error') {
+    return (
+      <svg className="dsh-wsa-notice-icon" width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.2" stroke="currentColor" strokeWidth="1.4" />
+        <path d="M8 4.8 V8.7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        <circle cx="8" cy="11.1" r="0.8" fill="currentColor" />
+      </svg>
+    )
+  }
+  return (
+    <svg className="dsh-wsa-notice-icon" width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.2" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M8 7.2 V11.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <circle cx="8" cy="4.9" r="0.8" fill="currentColor" />
+    </svg>
+  )
 }
 
 /**
@@ -227,8 +237,6 @@ export function RestartCard({
   takePrefetch,
   disabled,
   onBusyChange,
-  cardStyle,
-  buttonStyle,
   attention = false,
 }: RestartCardProps): ReactElement {
   const [prefetch] = useState(takePrefetch)
@@ -604,177 +612,165 @@ export function RestartCard({
   const stopButtonDisabled = locked || status === undefined || statusLoading || statusFailed || !canStop
 
   return (
-    <section style={attention
-      ? { ...cardStyle, borderColor: 'var(--dsw-alias-state-warning-primary, #d48806)' }
-      : cardStyle}>
-      <h2 style={{ fontSize: 16, fontWeight: 600, margin: '0 0 4px', color: 'var(--dsw-alias-label-primary, #333)' }}>
-        服务控制
-      </h2>
+    <section className="dsh-wsa-group">
+      <div className="dsh-wsa-group-head">
+        <h2 className="dsh-wsa-group-title">服务控制</h2>
+      </div>
+
       {attention && (
-        <p style={{ fontSize: 13, margin: '0 0 10px', color: 'var(--dsw-alias-state-warning-primary, #d48806)' }}>
-          插件已更新，请点击「重启 dsh web」使新版本生效。
-        </p>
+        <div className="dsh-wsa-notice dsh-wsa-notice--warning" role="status">
+          <StatusIcon kind="warning" />
+          <span>插件已更新，请点击「重启 dsh web」使新版本生效。</span>
+        </div>
       )}
 
-      {statusFailed ? (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <p style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary, #666)', margin: 0 }}>
-            无法读取服务状态，请重试。
-          </p>
-          <button
-            type="button"
-            onClick={retryStatus}
-            disabled={locked || statusLoading}
-            style={{
-              ...buttonStyle,
-              padding: '4px 12px',
-              background: 'none',
-              borderColor: 'var(--dsw-alias-border-l2, #d9d9d9)',
-              color: 'var(--dsw-alias-label-primary, #333)',
-              opacity: locked || statusLoading ? 0.5 : 1,
-              cursor: locked || statusLoading ? 'default' : 'pointer',
-            }}
-          >
-            重试
-          </button>
-        </div>
-      ) : status === undefined ? (
-        <p style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary, #666)', margin: 0 }}>
-          正在读取服务状态…
-        </p>
-      ) : (
-        <>
-          <p style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary, #666)', margin: '0 0 12px' }}>
-            {status.supported ? describeMode(status) : describeUnsupported(status.reason)}
-          </p>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <div style={{ position: 'relative', display: 'inline-block' }}>
-              <button
-                type="button"
-                onClick={() => setConfirmAction('restart')}
-                disabled={restartButtonDisabled}
-                style={{
-                  ...buttonStyle,
-                  background: 'none',
-                  borderColor: 'var(--dsw-alias-state-error-primary, #d4380d)',
-                  color: 'var(--dsw-alias-state-error-primary, #d4380d)',
-                  opacity: restartButtonDisabled ? 0.5 : 1,
-                  cursor: restartButtonDisabled ? 'default' : 'pointer',
-                }}
-              >
-                重启 dsh web
-              </button>
-              {confirmAction === 'restart' && !restartButtonDisabled && (
-                <div role="alertdialog" aria-label="确认重启 dsh web" style={POPOVER_STYLE}>
-                  <div aria-hidden style={POPOVER_ARROW_STYLE} />
-                  <div style={{ fontSize: 13, color: 'var(--dsw-alias-label-primary, #333)', marginBottom: 10 }}>
-                    重启期间连接会短暂中断，恢复后页面将自动刷新。
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmAction(null)}
-                      disabled={locked}
-                      style={{
-                        ...buttonStyle,
-                        padding: '4px 12px',
-                        background: 'none',
-                        borderColor: 'var(--dsw-alias-border-l2, #d9d9d9)',
-                        color: 'var(--dsw-alias-label-primary, #333)',
-                      }}
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void triggerRestart()}
-                      disabled={locked}
-                      style={{
-                        ...buttonStyle,
-                        padding: '4px 12px',
-                        background: 'var(--dsw-alias-state-error-primary, #d4380d)',
-                        color: '#ffffff',
-                      }}
-                    >
-                      确认重启
-                    </button>
-                  </div>
-                </div>
-              )}
+      <div className={`dsh-wsa-list${attention ? ' dsh-wsa-list--attention' : ''}`}>
+        {statusFailed ? (
+          <div className="dsh-wsa-row">
+            <div className="dsh-wsa-row-body">
+              <div className="dsh-wsa-row-label">运行状态</div>
+              <p className="dsh-wsa-row-desc">无法读取服务状态，请重试。</p>
             </div>
-            <div style={{ position: 'relative', display: 'inline-block' }}>
+            <div className="dsh-wsa-row-control">
               <button
                 type="button"
-                onClick={() => setConfirmAction('stop')}
-                disabled={stopButtonDisabled}
-                style={{
-                  ...buttonStyle,
-                  background: 'none',
-                  borderColor: 'var(--dsw-alias-state-error-primary, #d4380d)',
-                  color: 'var(--dsw-alias-state-error-primary, #d4380d)',
-                  opacity: stopButtonDisabled ? 0.5 : 1,
-                  cursor: stopButtonDisabled ? 'default' : 'pointer',
-                }}
+                onClick={retryStatus}
+                disabled={locked || statusLoading}
+                className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
               >
-                停止 dsh web
+                重试
               </button>
-              {confirmAction === 'stop' && !stopButtonDisabled && (
-                <div role="alertdialog" aria-label="确认停止 dsh web" style={POPOVER_STYLE}>
-                  <div aria-hidden style={POPOVER_ARROW_STYLE} />
-                  <div style={{ fontSize: 13, color: 'var(--dsw-alias-label-primary, #333)', marginBottom: 10 }}>
-                    停止后网页连接会断开，需要回到终端（dsh web）或服务管理器重新启动。
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmAction(null)}
-                      disabled={locked}
-                      style={{
-                        ...buttonStyle,
-                        padding: '4px 12px',
-                        background: 'none',
-                        borderColor: 'var(--dsw-alias-border-l2, #d9d9d9)',
-                        color: 'var(--dsw-alias-label-primary, #333)',
-                      }}
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void triggerStop()}
-                      disabled={locked}
-                      style={{
-                        ...buttonStyle,
-                        padding: '4px 12px',
-                        background: 'var(--dsw-alias-state-error-primary, #d4380d)',
-                        color: '#ffffff',
-                      }}
-                    >
-                      确认停止
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
           </div>
-        </>
-      )}
+        ) : status === undefined ? (
+          <div className="dsh-wsa-row">
+            <div className="dsh-wsa-row-body">
+              <div className="dsh-wsa-row-label">运行状态</div>
+              <p className="dsh-wsa-row-desc">正在读取服务状态…</p>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="dsh-wsa-row">
+              <div className="dsh-wsa-row-body">
+                <div className="dsh-wsa-row-label">运行模式</div>
+                <p className="dsh-wsa-row-desc">
+                  {status.supported ? describeMode(status) : describeUnsupported(status.reason)}
+                </p>
+              </div>
+            </div>
+
+            <div className="dsh-wsa-row">
+              <div className="dsh-wsa-row-body">
+                <div className="dsh-wsa-row-label">服务操作</div>
+                <p className="dsh-wsa-row-desc">重启会短暂中断连接并自动刷新；停止后需在终端重新启动。</p>
+              </div>
+              <div className="dsh-wsa-row-control dsh-wsa-btn-group">
+                <div className="dsh-wsa-popover-anchor">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction('restart')}
+                    disabled={restartButtonDisabled}
+                    className={`dsh-wsa-btn dsh-wsa-btn--warn-outline dsh-wsa-btn--sm${attention ? ' is-attention' : ''}`}
+                  >
+                    重启 dsh web
+                  </button>
+                  {confirmAction === 'restart' && !restartButtonDisabled && (
+                    <div role="alertdialog" aria-label="确认重启 dsh web" className="dsh-wsa-popover dsh-wsa-popover--right">
+                      <div aria-hidden="true" className="dsh-wsa-popover-arrow" />
+                      <div className="dsh-wsa-popover-text">
+                        重启期间连接会短暂中断，恢复后页面将自动刷新。
+                      </div>
+                      <div className="dsh-wsa-popover-actions">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmAction(null)}
+                          disabled={locked}
+                          className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void triggerRestart()}
+                          disabled={locked}
+                          className="dsh-wsa-btn dsh-wsa-btn--warn dsh-wsa-btn--sm"
+                        >
+                          确认重启
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="dsh-wsa-popover-anchor">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction('stop')}
+                    disabled={stopButtonDisabled}
+                    className="dsh-wsa-btn dsh-wsa-btn--danger-outline dsh-wsa-btn--sm"
+                  >
+                    停止 dsh web
+                  </button>
+                  {confirmAction === 'stop' && !stopButtonDisabled && (
+                    <div role="alertdialog" aria-label="确认停止 dsh web" className="dsh-wsa-popover dsh-wsa-popover--right">
+                      <div aria-hidden="true" className="dsh-wsa-popover-arrow" />
+                      <div className="dsh-wsa-popover-text">
+                        停止后网页连接会断开，需要回到终端（dsh web）或服务管理器重新启动。
+                      </div>
+                      <div className="dsh-wsa-popover-actions">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmAction(null)}
+                          disabled={locked}
+                          className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void triggerStop()}
+                          disabled={locked}
+                          className="dsh-wsa-btn dsh-wsa-btn--danger dsh-wsa-btn--sm"
+                        >
+                          确认停止
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
 
       {(requesting || polling || stopping || stopped) && (
-        <p style={{ fontSize: 13, color: 'var(--dsw-alias-label-tertiary, #666)', margin: '8px 0 0' }}>
-          {stopped
-            ? STOPPED_TEXT
-            : stopping
-              ? STOPPING_TEXT
-              : polling
-                ? WAITING_TEXT
-                : REQUESTING_TEXT}
-        </p>
+        <div
+          className={`dsh-wsa-notice ${stopped ? 'dsh-wsa-notice--warning' : 'dsh-wsa-notice--info'}`}
+          role="status"
+        >
+          <StatusIcon kind={stopped ? 'warning' : 'info'} />
+          <span>
+            {stopped
+              ? STOPPED_TEXT
+              : stopping
+                ? STOPPING_TEXT
+                : polling
+                  ? WAITING_TEXT
+                  : REQUESTING_TEXT}
+          </span>
+        </div>
       )}
+
       {notice !== undefined && (
-        <p style={{ fontSize: 13, color: notice.kind === 'ok' ? 'var(--dsw-alias-state-success-primary, #237804)' : 'var(--dsw-alias-state-error-primary, #d4380d)', margin: '8px 0 0' }}>
-          {notice.text}
-        </p>
+        <div
+          className={`dsh-wsa-notice ${notice.kind === 'ok' ? 'dsh-wsa-notice--success' : 'dsh-wsa-notice--error'}`}
+          role={notice.kind === 'ok' ? 'status' : 'alert'}
+        >
+          <StatusIcon kind={notice.kind === 'ok' ? 'success' : 'error'} />
+          <span>{notice.text}</span>
+        </div>
       )}
     </section>
   )

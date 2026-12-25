@@ -35,17 +35,18 @@ export type UpdateCardProps = {
   onBusyChange: (busy: boolean) => void
   /** Tells the sibling service-control card to highlight its restart button. */
   onRestartAttention: (attention: boolean) => void
-  /** Shared card wrapper style from `AuthSection`. */
-  cardStyle: CSSProperties
-  /** Shared button base style from `AuthSection`. */
-  buttonStyle: CSSProperties
+  /** Reports whether an update is currently available (drives the tab NEW badge). */
+  onUpdateAvailable?: (available: boolean) => void
+  /** Optional legacy shared card wrapper style from `AuthSection`. */
+  cardStyle?: CSSProperties
+  /** Optional legacy shared button base style from `AuthSection`. */
+  buttonStyle?: CSSProperties
 }
 
 const client = new PluginUpdateClient()
 
 const READING_TEXT = '正在读取更新状态…'
 const CHECKING_TEXT = '正在检查更新…'
-const UPGRADE_BUTTON = '升级'
 const CONFIRM_TEXT = '确认升级？将在 profile 目录执行 pnpm add 更新依赖，完成后需重启 dsh web 生效。'
 
 /** Which version's release notes the card should show, per state. */
@@ -183,8 +184,7 @@ export function UpdateCard({
   disabled,
   onBusyChange,
   onRestartAttention,
-  cardStyle,
-  buttonStyle,
+  onUpdateAvailable,
 }: UpdateCardProps): ReactElement {
   const [prefetch] = useState(takePrefetch)
   const [state, setState] = useState<PluginUpdateState | undefined>(() => {
@@ -216,6 +216,11 @@ export function UpdateCard({
   useEffect(() => {
     onRestartAttention(state?.status === 'applied' || state?.status === 'restart-required')
   }, [onRestartAttention, state?.status])
+
+  useEffect(() => {
+    onUpdateAvailable?.(state?.status === 'available')
+    return () => { onUpdateAvailable?.(false) }
+  }, [onUpdateAvailable, state?.status])
 
   const refresh = useCallback(async () => {
     setChecking(true)
@@ -261,157 +266,145 @@ export function UpdateCard({
   const description = state === undefined ? undefined : describeState(state)
   const upgradeable = state?.status === 'available' && typeof state.latest === 'string'
   const noteVersion = state === undefined ? undefined : releaseNoteVersion(state)
-  const simpleButton: CSSProperties = {
-    ...buttonStyle,
-    padding: '5px 12px',
-    fontSize: 13,
-    background: 'none',
-    borderColor: 'var(--dsw-alias-border-l2, #d9d9d9)',
-    color: 'var(--dsw-alias-label-primary, #333)',
-    opacity: locked ? 0.5 : 1,
-    cursor: locked ? 'default' : 'pointer',
-  }
+  const toneClass = description === undefined
+    ? 'dsh-wsa-status-text--muted'
+    : description.tone === 'error'
+      ? 'dsh-wsa-status-text--error'
+      : description.tone === 'success'
+        ? 'dsh-wsa-status-text--success'
+        : ''
 
   return (
-    <section style={cardStyle}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <h2 style={{ fontSize: 16, fontWeight: 600, margin: 0, color: 'var(--dsw-alias-label-primary, #333)' }}>
-          插件升级
-        </h2>
+    <section className="dsh-wsa-group">
+      <div className="dsh-wsa-group-head">
+        <h2 className="dsh-wsa-group-title">插件升级</h2>
         <button
           type="button"
           onClick={() => void refresh()}
           disabled={locked}
-          style={simpleButton}
+          className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
         >
           {checking ? CHECKING_TEXT : '检查更新'}
         </button>
       </div>
 
-      <p style={{
-        fontSize: 13,
-        margin: '10px 0 0',
-        color: description?.tone === 'error'
-          ? 'var(--dsw-alias-state-error-primary, #d4380d)'
-          : description?.tone === 'success'
-            ? 'var(--dsw-alias-state-success-primary, #237804)'
-            : 'var(--dsw-alias-label-tertiary, #666)',
-      }}>
-        {description === undefined ? READING_TEXT : description.text}
-      </p>
+      <div className="dsh-wsa-list">
+        <div className="dsh-wsa-row-stack">
+          <div className="dsh-wsa-row-main">
+            <div className="dsh-wsa-row-body">
+              <div className="dsh-wsa-row-label">当前状态</div>
+              <p className={`dsh-wsa-row-desc dsh-wsa-status-text ${toneClass}`}>
+                {description === undefined ? READING_TEXT : description.text}
+              </p>
+            </div>
+            {upgradeable && !confirmApply && (
+              <div className="dsh-wsa-row-control">
+                <button
+                  type="button"
+                  onClick={() => setConfirmApply(true)}
+                  disabled={locked}
+                  className="dsh-wsa-btn dsh-wsa-btn--primary dsh-wsa-btn--sm"
+                >
+                  升级到 v{state.latest}
+                </button>
+              </div>
+            )}
+          </div>
 
-      {state?.status === 'failed' && state.message !== undefined && (
-        <p style={{ fontSize: 12, margin: '4px 0 0', color: 'var(--dsw-alias-label-tertiary, #666)' }}>
-          {state.message}
-        </p>
-      )}
-
-      {upgradeable && (
-        <div style={{ marginTop: 12, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          {!confirmApply ? (
-            <button
-              type="button"
-              onClick={() => setConfirmApply(true)}
-              disabled={locked}
-              style={{
-                ...buttonStyle,
-                padding: '5px 12px',
-                fontSize: 13,
-                background: 'var(--dsw-alias-button-info-fill, #4d6bfe)',
-                color: '#ffffff',
-                opacity: locked ? 0.5 : 1,
-                cursor: locked ? 'default' : 'pointer',
-              }}
-            >
-              升级到 v{state.latest}
-            </button>
-          ) : (
-            <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 13, color: 'var(--dsw-alias-label-primary, #333)' }}>{CONFIRM_TEXT}</span>
-              <button
-                type="button"
-                onClick={() => void apply(state.latest as string)}
-                disabled={locked}
-                style={{
-                  ...buttonStyle,
-                  padding: '4px 12px',
-                  fontSize: 13,
-                  background: 'var(--dsw-alias-state-error-primary, #d4380d)',
-                  color: '#ffffff',
-                  cursor: locked ? 'default' : 'pointer',
-                }}
-              >
-                确认升级
-              </button>
-              <button type="button" onClick={() => setConfirmApply(false)} style={simpleButton}>
-                取消
-              </button>
-            </span>
-          )}
-        </div>
-      )}
-
-      {noteVersion !== undefined && (
-        <div style={{ marginTop: 10 }}>
-          <button
-            type="button"
-            onClick={() => void toggleNotes(noteVersion)}
-            disabled={checking}
-            style={{
-              background: 'none',
-              border: 'none',
-              padding: 0,
-              fontSize: 13,
-              cursor: 'pointer',
-              color: 'var(--dsw-alias-link, #4d6bfe)',
-              fontFamily: 'inherit',
-            }}
-          >
-            {notesOpen ? '收起发布说明' : '查看发布说明'}
-          </button>
-          {notesOpen && (
-            <div style={{
-              marginTop: 8,
-              padding: '10px 12px',
-              borderRadius: 6,
-              background: 'var(--dsw-alias-bg-layer-2, #f7f7f7)',
-              fontSize: 13,
-              lineHeight: 1.6,
-              color: 'var(--dsw-alias-label-primary, #333)',
-              maxHeight: 280,
-              overflowY: 'auto',
-            }}>
-              {notesLoading ? (
-                <span>正在读取发布说明…</span>
-              ) : notes !== undefined && notes.version === noteVersion && notes.body !== undefined ? (
-                <>
-                  {markdownNodes(pickReleaseLanguage(notes.body, 'zh'))}
-                  {notes.truncated === true && <p style={{ margin: '6px 0 0', fontSize: 12 }}>发布说明已截断，完整内容请打开发布页。</p>}
-                </>
-              ) : (
-                <span>
-                  暂无发布说明正文，
-                  <a
-                    href={(notes?.url !== undefined && isSafeHttpUrl(notes.url) ? notes.url : undefined)
-                      ?? `https://github.com/GDWhisper/dsh-web-startup-auth/releases/tag/v${noteVersion}`}
-                    target="_blank"
-                    rel="noreferrer noopener"
-                    style={{ color: 'var(--dsw-alias-link, #4d6bfe)' }}
-                  >
-                    前往 GitHub 发布页
-                  </a>
-                  。
-                </span>
-              )}
+          {upgradeable && confirmApply && (
+            <div className="dsh-wsa-confirm-bar">
+              <span className="dsh-wsa-confirm-text">{CONFIRM_TEXT}</span>
+              <div className="dsh-wsa-btn-group">
+                <button
+                  type="button"
+                  onClick={() => setConfirmApply(false)}
+                  className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void apply(state.latest as string)}
+                  disabled={locked}
+                  className="dsh-wsa-btn dsh-wsa-btn--danger dsh-wsa-btn--sm"
+                >
+                  确认升级
+                </button>
+              </div>
             </div>
           )}
         </div>
-      )}
+
+        {noteVersion !== undefined && (
+          <div className="dsh-wsa-row-stack">
+            <div className="dsh-wsa-row-main">
+              <div className="dsh-wsa-row-body">
+                <div className="dsh-wsa-row-label">发布说明</div>
+                <p className="dsh-wsa-row-desc">查看 v{noteVersion} 的变更记录。</p>
+              </div>
+              <div className="dsh-wsa-row-control">
+                <button
+                  type="button"
+                  onClick={() => void toggleNotes(noteVersion)}
+                  disabled={checking}
+                  aria-expanded={notesOpen}
+                  className="dsh-wsa-btn dsh-wsa-btn--subtle dsh-wsa-btn--sm"
+                >
+                  {notesOpen ? '收起发布说明' : '查看发布说明'}
+                  <svg
+                    width={13}
+                    height={13}
+                    viewBox="0 0 14 14"
+                    aria-hidden="true"
+                    className={`dsh-wsa-chevron${notesOpen ? ' is-open' : ''}`}
+                  >
+                    <path d="M3 5 L7 9 L11 5" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            {notesOpen && (
+              <div className="dsh-wsa-notes-box">
+                {notesLoading ? (
+                  <span>正在读取发布说明…</span>
+                ) : notes !== undefined && notes.version === noteVersion && notes.body !== undefined ? (
+                  <>
+                    {markdownNodes(pickReleaseLanguage(notes.body, 'zh'))}
+                    {notes.truncated === true && (
+                      <p style={{ margin: '6px 0 0', fontSize: 12 }}>发布说明已截断，完整内容请打开发布页。</p>
+                    )}
+                  </>
+                ) : (
+                  <span>
+                    暂无发布说明正文，
+                    <a
+                      href={(notes?.url !== undefined && isSafeHttpUrl(notes.url) ? notes.url : undefined)
+                        ?? `https://github.com/GDWhisper/dsh-web-startup-auth/releases/tag/v${noteVersion}`}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="dsh-wsa-link"
+                    >
+                      前往 GitHub 发布页
+                    </a>
+                    。
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {notice !== undefined && (
-        <p style={{ fontSize: 13, margin: '8px 0 0', color: 'var(--dsw-alias-state-error-primary, #d4380d)' }}>
-          {notice}
-        </p>
+        <div className="dsh-wsa-notice dsh-wsa-notice--error" role="alert">
+          <svg className="dsh-wsa-notice-icon" width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="6.2" stroke="currentColor" strokeWidth="1.4" />
+            <path d="M8 4.8 V8.7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            <circle cx="8" cy="11.1" r="0.8" fill="currentColor" />
+          </svg>
+          <span>{notice}</span>
+        </div>
       )}
     </section>
   )
