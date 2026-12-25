@@ -12,6 +12,8 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { WebStartupValues } from './startup.ts';
+import { DEFAULT_LOG_MAX_BACKUPS, DEFAULT_LOG_MAX_BYTES } from './log-rotation.ts';
+export { DEFAULT_LOG_MAX_BACKUPS, DEFAULT_LOG_MAX_BYTES };
 /** Default exit code in `exit` (supervisor) mode (`EX_TEMPFAIL`). */
 export declare const DEFAULT_RESTART_EXIT_CODE = 75;
 /** How long the respawn helper waits for the parent PID to exit before aborting. */

@@ -56,6 +56,7 @@ import {
   resolveRuntimeStartedAt,
   writeRuntimeState,
 } from './runtime-state.ts'
+import { startActiveLogRotation } from './log-rotation.ts'
 import { LOGIN_PAGE_HTML } from './login-page.ts'
 import { issueSlider, parseSliderTheme, verifySlider } from './slider/index.ts'
 import {
@@ -1879,6 +1880,7 @@ export function apply(ctx: Context, _config: Config): void {
     // Record PID and server metadata only when running under a real launcher
     // (`appExit` is present) so unit tests with mock contexts do not pollute ~/.dsh/.
     const hasAppExit = (ctx as unknown as { get(key: string): unknown }).get('appExit') !== undefined
+    let stopLogRotation: (() => void) | undefined
     if (hasAppExit) {
       const protocol = (webServer as { protocol?: unknown }).protocol
       const logFile = readActiveLogFile(process.env)
@@ -1898,8 +1900,12 @@ export function apply(ctx: Context, _config: Config): void {
       } catch (error) {
         console.warn('web-auth: failed to write runtime state:', error)
       }
+      if (logFile !== undefined) {
+        stopLogRotation = startActiveLogRotation(logFile, { logger: ctx.logger })
+      }
     }
     return () => {
+      stopLogRotation?.()
       if (hasAppExit) {
         try {
           clearRuntimeStateIfOwner(process.pid)

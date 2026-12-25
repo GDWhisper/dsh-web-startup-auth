@@ -26,13 +26,13 @@
 - **设置面板「远程&认证」标签页**：向 DSH 设置面板注入「远程&认证」页，提供**退出登录**（仅在持有会话时出现）、**修改用户名**、**修改密码**、**会话有效期**档位选择、**插件升级**与**服务控制**（重启 / 停止 `dsh web`）。页底「插件信息」显示**当前插件版本**与**仓库入口**（GitHub 图标 + 名称，点击在新标签页打开，不显示明文地址）——版本由服务端读自身的 `package.json` 得出，所以升级插件后刷新页面看到的始终是实际在跑的版本。标签在导航栏里显示**盾牌+勾**图标（上游不允许注册方指定图标，由本插件在前端替换默认的齿轮）。界面颜色全部使用 DSH 主题 token，**跟随明/暗主题自动切换**（#25）。
 - **内置升级渠道**：在**设置面板 → 远程&认证 → 插件升级**里检查 npm 最新稳定版、查看发布说明并一键升级。插件只读取宿主插件管理器与 npm registry 的信息，升级时在 profile 目录执行 `pnpm add dsh-web-startup-auth@<version>` 更新依赖，随后提示点击「重启 dsh web」生效；**不走宿主 `pluginManager.updateBundle` 的 HMR 卸载路径**——那会先卸载本插件，令 stock startup 拒绝 `--host 0.0.0.0` / `::` 并终止正在运行的服务，导致升级半途而废。只提供 `x.y.z` 稳定版，跳过预发布与 deprecated；本地源码 / `link:` 安装显示为「当前为本地源码/链接安装」，不会触碰本地文件。接口为 `/api/plugin-update/{check,notes,apply}`，受会话门禁与同源 JSON 校验保护（检查与发布说明参考 dsh-ntr 的做法）。
 - **服务控制（重启 / 停止）**：在**设置面板 → 远程&认证 → 服务控制**里提供「重启 dsh web」与「停止 dsh web」两个按钮，各自带独立的二次确认弹窗。重启后页面自动恢复刷新，支持两种模式（通过环境变量配置）：
-  - `DSH_WEB_RESTART_MODE`：`'self'` / `'respawn'` / `'self-respawn'` 为**自重启模式**（启动独立 helper 等待当前进程退出后按原参数在后台重新拉起，自动附带 `--no-open`，并将新进程的 stdout/stderr 重定向到 `web-server.log`；`--port 0` 随机端口下不可用）；`'exit'` / `'supervisor'` 为**退出码托管模式**（退出后由 systemd、launchd、Docker 或包装脚本等外部管理器拉起）。未设或为空时，若设了 `DSH_WEB_RESTART_EXIT_CODE` 则走托管模式，否则默认自重启；未知值回落自重启。
+  - `DSH_WEB_RESTART_MODE`：`'self'` / `'respawn'` / `'self-respawn'` 为**自重启模式**（启动独立 helper 等待当前进程退出后按原参数在后台重新拉起，自动附带 `--no-open`，并将新进程的 stdout/stderr 重定向到带轮转的 `web-server.log`；`--port 0` 随机端口下不可用）；`'exit'` / `'supervisor'` 为**退出码托管模式**（退出后由 systemd、launchd、Docker 或包装脚本等外部管理器拉起）。未设或为空时，若设了 `DSH_WEB_RESTART_EXIT_CODE` 则走托管模式，否则默认自重启；未知值回落自重启。
   - `DSH_WEB_RESTART_EXIT_CODE`：托管模式的退出码（`0–255` 整数，默认 `75`）。
   - 接口 `GET /api/remote/restart/status`、`POST /api/remote/restart` 与 `POST /api/remote/stop` 均不在 `/api/auth/*` 匿名旁路内，要求有效会话（关闭「本机登录校验」时本机回环可用）；`POST` 另需 `Content-Type: application/json` 与同源 `Origin` / `Sec-Fetch-Site`。重启与停止互斥，并发返回 `409`（`already_restarting` / `already_stopping`）；停止请求即使在 `--port 0` 或 `exit` 模式下也以退出码 `0` 停止服务。
 - **状态与停止命令（CLI）**：提供 `dsh web status [--json]`（运行中退出码 `0`，否则 `1`）与 `dsh web stop [--force]`（发送 `SIGTERM`，默认等待 8 秒；`--force` 超时后发送 `SIGKILL`），`dsh --profile web` 写法等效。运行时文件默认位于 `$DSH_HOME`（空值回落 `~/.dsh`）：
   - `web-server.pid`（`DSH_WEB_PID_FILE` 可覆盖）：纯数字 PID。
   - `web-server.json`（`DSH_WEB_META_FILE` 可覆盖）：`{ pid, host?, port?, protocol?, startedAt, logFile? }`。
-  - `web-server.log`（`DSH_WEB_LOG_FILE` 可覆盖）：仅在自重启（`self-respawn`）后台拉起新进程时重定向 stdout/stderr；环境变量 `DSH_WEB_ACTIVE_LOG_FILE` 标记实际生效的日志路径。
+  - `web-server.log`（`DSH_WEB_LOG_FILE` 可覆盖）：仅在自重启（`self-respawn`）后台拉起新进程时重定向 stdout/stderr；环境变量 `DSH_WEB_ACTIVE_LOG_FILE` 标记实际生效的日志路径。单文件上限 **5 MiB**，保留 **2 份备份**（`web-server.log.1`、`web-server.log.2`，权限 `0o600`，总保留上限约 **15 MiB**；超大历史文件也只保留尾部最多 5 MiB 到 `.1`）。采用两层轮转（无新增公开环境变量，零常驻转发进程）：自重启拉起新进程前自动轮转旧日志；运行期间仅在存在 `DSH_WEB_ACTIVE_LOG_FILE` 且拥有 `appExit` 时，每 **60 秒**检查一次，确认仍是普通文件且与当前 `stdout`/`stderr` 的 `dev`/`ino` 一致后，以 copytruncate 方式备份尾部并截断。
   - **重复启动提示**：启动时会先按生效的监听地址/端口（CLI 参数，缺省默认 `127.0.0.1:3080`）检查运行时状态；若已有存活的 `dsh web` 实例占用了同端口且地址重叠（相同地址；`::` 视为双栈通配，与任意地址冲突；`0.0.0.0` 仅与 IPv4 地址冲突；历史 `::0`/`*` 按通配处理），直接打印包含对方 PID、地址、启动时间以及 `dsh web stop` / `dsh web status` 的提示并以退出码 `1` 结束，而不是在上游 webserver 里抛出原始的 `EADDRINUSE` 堆栈。`--port 0`、已失效的 PID、命中 PID 复用的非 dsh 存活进程、进程启动时间晚于记录 `startedAt` 的 PID 复用（Linux 上按 `/proc/<pid>/stat` 核验，非 Linux 或 `/proc` 不可读时退化为 cmdline 启发式）、缺少 host/port 的旧记录以及自身 PID 不会触发拦截。检测依据运行时状态与 CLI/默认值：profile patch 改写 host/port 时可能漏检或极少数误判；同一 `DSH_HOME` 只保留最近写入的一份运行时状态。
   - **启动时间稳定**：`startedAt` 在同 PID 重新写入运行时状态时保持不变——包括插件 HMR 卸载/重载（旧 effect 的清理会删除运行时文件，进程内 memo 会在同 PID 重新激活时恢复原启动时间；不会仅凭旧文件里碰巧相同的 PID 沿用陈旧时间），`dsh web status` 显示的是真正的首次启动时间。
 - **远程场景修复**（局域网 HTTP 访问的坑）：
@@ -105,7 +105,7 @@ dsh web stop            # 发送 SIGTERM，默认等待 8 秒
 dsh web stop --force    # 超时后发送 SIGKILL 强制停止
 ```
 
-运行时文件默认位于 `$DSH_HOME`（空值回落 `~/.dsh`）：`web-server.pid`（`DSH_WEB_PID_FILE` 可覆盖）、`web-server.json`（`DSH_WEB_META_FILE` 可覆盖）与 `web-server.log`（`DSH_WEB_LOG_FILE` 可覆盖；仅 `self-respawn` 后台拉起新进程时重定向 stdout/stderr，`DSH_WEB_ACTIVE_LOG_FILE` 标记实际生效的日志路径）。
+运行时文件默认位于 `$DSH_HOME`（空值回落 `~/.dsh`）：`web-server.pid`（`DSH_WEB_PID_FILE` 可覆盖）、`web-server.json`（`DSH_WEB_META_FILE` 可覆盖）与 `web-server.log`（`DSH_WEB_LOG_FILE` 可覆盖；仅 `self-respawn` 后台拉起新进程时重定向 stdout/stderr，`DSH_WEB_ACTIVE_LOG_FILE` 标记实际生效的日志路径；单文件上限 5 MiB，保留 2 份 `0o600` 备份 `.1`/`.2`，总上限约 15 MiB，重启前及运行期每 60 秒按 copytruncate 自动轮转）。
 
 ## 常见问题
 

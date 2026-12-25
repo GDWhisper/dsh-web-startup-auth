@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1462,6 +1462,376 @@ describe('RESPAWN_HELPER_SCRIPT subprocess', () => {
 
       const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as { activeLog?: string }
       expect(marker.activeLog).toBe(logFile)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rotates existing logFile exceeding maxLogBytes before opening the new log', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-restart-helper-rotate-'))
+    const logFile = join(dir, 'web-server.log')
+    const markerPath = join(dir, 'done.json')
+    const oldCurrent = 'old-current-log-line\n'.repeat(20)
+    const oldBackup1 = 'old-backup-1-content\n'
+    const oldBackup2 = 'old-backup-2-should-be-dropped\n'
+    writeFileSync(logFile, oldCurrent, 'utf8')
+    writeFileSync(`${logFile}.1`, oldBackup1, 'utf8')
+    writeFileSync(`${logFile}.2`, oldBackup2, 'utf8')
+    const childScript = `
+      const fs = require('node:fs');
+      process.stdout.write('post-rotate-stdout\\n');
+      fs.writeFileSync(process.argv[1], 'ok');
+    `
+
+    try {
+      const parent = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 100)'], {
+        stdio: 'ignore',
+      })
+      children.push(parent)
+
+      const helper = spawn(process.execPath, ['-e', RESPAWN_HELPER_SCRIPT, JSON.stringify({
+        parentPid: parent.pid,
+        execPath: process.execPath,
+        execArgv: [],
+        args: ['-e', childScript, markerPath],
+        cwd: dir,
+        timeoutMs: 5_000,
+        logFile,
+        activeLogEnvName: RESPAWN_ACTIVE_LOG_ENV,
+        maxLogBytes: 256,
+        maxLogBackups: 2,
+      })], {
+        stdio: 'ignore',
+      })
+      children.push(helper)
+
+      expect(await waitForExit(helper)).toBe(0)
+      await waitForFile(markerPath)
+      await vi.waitFor(() => {
+        expect(readFileSync(logFile, 'utf8')).toContain('post-rotate-stdout')
+      })
+
+      const activeContent = readFileSync(logFile, 'utf8')
+      expect(activeContent).toContain('respawning at')
+      expect(activeContent).not.toContain('old-current-log-line')
+      expect(statSync(logFile).size).toBe(Buffer.byteLength(activeContent, 'utf8'))
+      const backup1 = readFileSync(`${logFile}.1`)
+      expect(backup1.length).toBeLessThanOrEqual(256)
+      expect(backup1.toString('utf8').startsWith('old-current-log-line\n')).toBe(true)
+      expect(backup1.toString('utf8').endsWith('old-current-log-line\n')).toBe(true)
+      expect(readFileSync(`${logFile}.2`, 'utf8')).toBe(oldBackup1)
+      expect(existsSync(`${logFile}.3`)).toBe(false)
+      if (process.platform !== 'win32') {
+        expect(statSync(`${logFile}.1`).mode & 0o777).toBe(0o600)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rotates when existing logFile size equals maxLogBytes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-restart-helper-rotate-eq-'))
+    const logFile = join(dir, 'web-server.log')
+    const markerPath = join(dir, 'done.json')
+    const exactContent = 'exact-line\n'.repeat(20)
+    const maxLogBytes = Buffer.byteLength(exactContent, 'utf8')
+    writeFileSync(logFile, exactContent, 'utf8')
+    const childScript = `
+      const fs = require('node:fs');
+      process.stdout.write('eq-rotate-stdout\\n');
+      fs.writeFileSync(process.argv[1], 'ok');
+    `
+
+    try {
+      const parent = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 100)'], {
+        stdio: 'ignore',
+      })
+      children.push(parent)
+
+      const helper = spawn(process.execPath, ['-e', RESPAWN_HELPER_SCRIPT, JSON.stringify({
+        parentPid: parent.pid,
+        execPath: process.execPath,
+        execArgv: [],
+        args: ['-e', childScript, markerPath],
+        cwd: dir,
+        timeoutMs: 5_000,
+        logFile,
+        activeLogEnvName: RESPAWN_ACTIVE_LOG_ENV,
+        maxLogBytes,
+        maxLogBackups: 2,
+      })], {
+        stdio: 'ignore',
+      })
+      children.push(helper)
+
+      expect(await waitForExit(helper)).toBe(0)
+      await waitForFile(markerPath)
+      await vi.waitFor(() => {
+        expect(readFileSync(logFile, 'utf8')).toContain('eq-rotate-stdout')
+      })
+
+      const activeContent = readFileSync(logFile, 'utf8')
+      expect(activeContent).not.toContain('exact-line')
+      expect(statSync(logFile).size).toBe(Buffer.byteLength(activeContent, 'utf8'))
+      expect(readFileSync(`${logFile}.1`, 'utf8')).toBe(exactContent)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('caps backup strictly <= maxLogBytes when maxLogBytes < size <= 2 * maxLogBytes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-restart-helper-rotate-mid-'))
+    const logFile = join(dir, 'web-server.log')
+    const markerPath = join(dir, 'done.json')
+    const lines = Array.from({ length: 20 }, (_, i) => `mid-line-${String(i).padStart(2, '0')}: 0123456789\n`)
+    writeFileSync(logFile, lines.join(''), 'utf8')
+    const totalSize = statSync(logFile).size
+    const maxLogBytes = Math.ceil(totalSize * 0.7)
+    expect(totalSize).toBeGreaterThan(maxLogBytes)
+    expect(totalSize).toBeLessThanOrEqual(maxLogBytes * 2)
+
+    const childScript = `
+      const fs = require('node:fs');
+      process.stdout.write('mid-rotate-stdout\\n');
+      fs.writeFileSync(process.argv[1], 'ok');
+    `
+
+    try {
+      const parent = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 100)'], {
+        stdio: 'ignore',
+      })
+      children.push(parent)
+
+      const helper = spawn(process.execPath, ['-e', RESPAWN_HELPER_SCRIPT, JSON.stringify({
+        parentPid: parent.pid,
+        execPath: process.execPath,
+        execArgv: [],
+        args: ['-e', childScript, markerPath],
+        cwd: dir,
+        timeoutMs: 5_000,
+        logFile,
+        activeLogEnvName: RESPAWN_ACTIVE_LOG_ENV,
+        maxLogBytes,
+        maxLogBackups: 2,
+      })], {
+        stdio: 'ignore',
+      })
+      children.push(helper)
+
+      expect(await waitForExit(helper)).toBe(0)
+      await waitForFile(markerPath)
+      await vi.waitFor(() => {
+        expect(readFileSync(logFile, 'utf8')).toContain('mid-rotate-stdout')
+      })
+
+      const activeContent = readFileSync(logFile, 'utf8')
+      expect(activeContent).not.toContain('mid-line-')
+      expect(statSync(logFile).size).toBe(Buffer.byteLength(activeContent, 'utf8'))
+      const backup = readFileSync(`${logFile}.1`)
+      expect(backup.length).toBeLessThanOrEqual(maxLogBytes)
+      expect(backup.toString('utf8').startsWith('mid-line-')).toBe(true)
+      expect(backup.toString('utf8').endsWith(lines[lines.length - 1]!)).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('unlinks existing logFile without creating .1 when maxLogBackups is 0', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-restart-helper-rotate-zero-'))
+    const logFile = join(dir, 'web-server.log')
+    const markerPath = join(dir, 'done.json')
+    writeFileSync(logFile, 'old-discard-line\n'.repeat(20), 'utf8')
+    const childScript = `
+      const fs = require('node:fs');
+      process.stdout.write('zero-backup-stdout\\n');
+      fs.writeFileSync(process.argv[1], 'ok');
+    `
+
+    try {
+      const parent = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 100)'], {
+        stdio: 'ignore',
+      })
+      children.push(parent)
+
+      const helper = spawn(process.execPath, ['-e', RESPAWN_HELPER_SCRIPT, JSON.stringify({
+        parentPid: parent.pid,
+        execPath: process.execPath,
+        execArgv: [],
+        args: ['-e', childScript, markerPath],
+        cwd: dir,
+        timeoutMs: 5_000,
+        logFile,
+        activeLogEnvName: RESPAWN_ACTIVE_LOG_ENV,
+        maxLogBytes: 128,
+        maxLogBackups: 0,
+      })], {
+        stdio: 'ignore',
+      })
+      children.push(helper)
+
+      expect(await waitForExit(helper)).toBe(0)
+      await waitForFile(markerPath)
+      await vi.waitFor(() => {
+        expect(readFileSync(logFile, 'utf8')).toContain('zero-backup-stdout')
+      })
+
+      expect(existsSync(`${logFile}.1`)).toBe(false)
+      const activeContent = readFileSync(logFile, 'utf8')
+      expect(activeContent).not.toContain('old-discard-line')
+      expect(statSync(logFile).size).toBe(Buffer.byteLength(activeContent, 'utf8'))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('still spawns replacement child when rotation fails', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-restart-helper-rotate-fail-'))
+    const logFile = join(dir, 'web-server.log')
+    const markerPath = join(dir, 'done.json')
+    writeFileSync(logFile, 'keep-on-rotate-fail\n'.repeat(20), 'utf8')
+    // Block shiftBackups by placing a directory at `${logFile}.2` so unlinkSync throws.
+    mkdirSync(`${logFile}.2`)
+    const childScript = `
+      const fs = require('node:fs');
+      process.stdout.write('still-spawned-stdout\\n');
+      fs.writeFileSync(process.argv[1], 'ok');
+    `
+
+    try {
+      const parent = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 100)'], {
+        stdio: 'ignore',
+      })
+      children.push(parent)
+
+      const helper = spawn(process.execPath, ['-e', RESPAWN_HELPER_SCRIPT, JSON.stringify({
+        parentPid: parent.pid,
+        execPath: process.execPath,
+        execArgv: [],
+        args: ['-e', childScript, markerPath],
+        cwd: dir,
+        timeoutMs: 5_000,
+        logFile,
+        activeLogEnvName: RESPAWN_ACTIVE_LOG_ENV,
+        maxLogBytes: 128,
+        maxLogBackups: 2,
+      })], {
+        stdio: 'ignore',
+      })
+      children.push(helper)
+
+      expect(await waitForExit(helper)).toBe(0)
+      await waitForFile(markerPath)
+      await vi.waitFor(() => {
+        expect(readFileSync(logFile, 'utf8')).toContain('still-spawned-stdout')
+      })
+
+      const activeContent = readFileSync(logFile, 'utf8')
+      expect(activeContent).toContain('keep-on-rotate-fail')
+      expect(statSync(logFile).size).toBe(Buffer.byteLength(activeContent, 'utf8'))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps backup strictly <= maxLogBytes when existing logFile exceeds 2 * maxLogBytes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-restart-helper-rotate-big-'))
+    const logFile = join(dir, 'web-server.log')
+    const markerPath = join(dir, 'done.json')
+    const lines = Array.from({ length: 60 }, (_, i) => `huge-line-${String(i).padStart(2, '0')}: 0123456789abcdef\n`)
+    writeFileSync(logFile, lines.join(''), 'utf8')
+    const maxLogBytes = 300
+    expect(statSync(logFile).size).toBeGreaterThan(maxLogBytes * 2)
+
+    const childScript = `
+      const fs = require('node:fs');
+      process.stdout.write('post-big-rotate-stdout\\n');
+      fs.writeFileSync(process.argv[1], 'ok');
+    `
+
+    try {
+      const parent = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 100)'], {
+        stdio: 'ignore',
+      })
+      children.push(parent)
+
+      const helper = spawn(process.execPath, ['-e', RESPAWN_HELPER_SCRIPT, JSON.stringify({
+        parentPid: parent.pid,
+        execPath: process.execPath,
+        execArgv: [],
+        args: ['-e', childScript, markerPath],
+        cwd: dir,
+        timeoutMs: 5_000,
+        logFile,
+        activeLogEnvName: RESPAWN_ACTIVE_LOG_ENV,
+        maxLogBytes,
+        maxLogBackups: 2,
+      })], {
+        stdio: 'ignore',
+      })
+      children.push(helper)
+
+      expect(await waitForExit(helper)).toBe(0)
+      await waitForFile(markerPath)
+      await vi.waitFor(() => {
+        expect(readFileSync(logFile, 'utf8')).toContain('post-big-rotate-stdout')
+      })
+
+      const backup = readFileSync(`${logFile}.1`)
+      expect(backup.length).toBeLessThanOrEqual(maxLogBytes)
+      expect(backup.toString('utf8').startsWith('huge-line-')).toBe(true)
+      expect(backup.toString('utf8').endsWith(lines[lines.length - 1]!)).toBe(true)
+      if (process.platform !== 'win32') {
+        expect(statSync(`${logFile}.1`).mode & 0o777).toBe(0o600)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('skips rotation and does not rename symlink target when logFile is a symlink', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-restart-helper-symlink-'))
+    const targetFile = join(dir, 'target.log')
+    const logFile = join(dir, 'web-server.log')
+    const markerPath = join(dir, 'done.json')
+    const targetContent = 'keep-target-intact\n'.repeat(30)
+    writeFileSync(targetFile, targetContent, 'utf8')
+    symlinkSync(targetFile, logFile)
+    const childScript = `
+      const fs = require('node:fs');
+      process.stdout.write('through-symlink-stdout\\n');
+      fs.writeFileSync(process.argv[1], 'ok');
+    `
+
+    try {
+      const parent = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 100)'], {
+        stdio: 'ignore',
+      })
+      children.push(parent)
+
+      const helper = spawn(process.execPath, ['-e', RESPAWN_HELPER_SCRIPT, JSON.stringify({
+        parentPid: parent.pid,
+        execPath: process.execPath,
+        execArgv: [],
+        args: ['-e', childScript, markerPath],
+        cwd: dir,
+        timeoutMs: 5_000,
+        logFile,
+        activeLogEnvName: RESPAWN_ACTIVE_LOG_ENV,
+        maxLogBytes: 128,
+        maxLogBackups: 2,
+      })], {
+        stdio: 'ignore',
+      })
+      children.push(helper)
+
+      expect(await waitForExit(helper)).toBe(0)
+      await waitForFile(markerPath)
+      await vi.waitFor(() => {
+        expect(readFileSync(targetFile, 'utf8')).toContain('through-symlink-stdout')
+      })
+
+      expect(existsSync(`${logFile}.1`)).toBe(false)
+      expect(readFileSync(targetFile, 'utf8')).toContain('keep-target-intact')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
