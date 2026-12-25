@@ -206,4 +206,16 @@ describe('market screenshots metadata', () => {
     expect(readFileSync(join(rootDir, 'README.md'), 'utf8')).toContain(`](${screenshots[0]})`)
     expect(readFileSync(join(rootDir, 'README.en.md'), 'utf8')).toContain(`](${screenshots[0]})`)
   })
+
+  it('ships a square raster icon.png for the market card (which rejects SVG)', () => {
+    // awesome-dsh-plugin's `icon:` field only accepts GitHub-hosted png/jpg/
+    // jpeg/webp; icon.svg covers dsh's own plugin card. The PNG is rendered
+    // from icon.svg and pinned here so a broken or non-square file is caught.
+    const png = readFileSync(join(rootDir, 'icon.png'))
+    expect(png.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    expect(png.readUInt32BE(16)).toBe(512)
+    expect(png.readUInt32BE(20)).toBe(512)
+    expect(png[25]).toBe(6) // IHDR color type 6 = RGBA (transparent background)
+    expect(png.byteLength).toBeLessThanOrEqual(256 * 1024)
+  })
 })
