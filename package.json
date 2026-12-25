@@ -1,6 +1,6 @@
 {
   "name": "dsh-web-startup-auth",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Remote web access (--host 0.0.0.0 / ::) with username/password authentication and one-click restart/stop.",
   "icon": "./icon.svg",
   "repository": {
