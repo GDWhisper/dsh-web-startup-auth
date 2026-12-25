@@ -28,6 +28,7 @@ export declare class PluginUpdateClient {
     private state?;
     private fetchedAt;
     private inflight?;
+    private lastCheckError?;
     private applying;
     private generation;
     private readonly notes;
@@ -35,6 +36,8 @@ export declare class PluginUpdateClient {
     constructor(options?: UpdateClientOptions);
     /** Last known state (for the card's initial render / tests). */
     currentState(): PluginUpdateState | undefined;
+    /** Last failure reason from `check()`, cleared on success or next attempt. */
+    lastError(): string | undefined;
     /** Read the update state, throttled to ten minutes unless `force`. */
     check(force?: boolean): Promise<PluginUpdateState | undefined>;
     /**

@@ -97,13 +97,14 @@ export class PluginUpdateClient {
   private state?: PluginUpdateState
   private fetchedAt = 0
   private inflight?: Promise<PluginUpdateState | undefined>
+  private lastCheckError?: string
   private applying = false
   private generation = 0
   private readonly notes = new Map<string, { at: number; notes: PluginReleaseNotes }>()
   private readonly notesInflight = new Map<string, Promise<PluginReleaseNotes>>()
 
   constructor(options: UpdateClientOptions = {}) {
-    this.fetchImpl = options.fetchImpl ?? fetch
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init))
     this.now = options.now ?? Date.now
   }
 
@@ -112,12 +113,18 @@ export class PluginUpdateClient {
     return this.state
   }
 
+  /** Last failure reason from `check()`, cleared on success or next attempt. */
+  lastError(): string | undefined {
+    return this.lastCheckError
+  }
+
   /** Read the update state, throttled to ten minutes unless `force`. */
   async check(force = false): Promise<PluginUpdateState | undefined> {
     if (this.inflight !== undefined) return this.inflight
     if (!force && this.state !== undefined && this.now() - this.fetchedAt < UPDATE_TTL_MS) {
       return this.state
     }
+    this.lastCheckError = undefined
     const generation = this.generation
     const read = (async (): Promise<PluginUpdateState | undefined> => {
       try {
@@ -125,13 +132,35 @@ export class PluginUpdateClient {
           credentials: 'same-origin',
           cache: 'no-store',
         })
-        if (!response.ok) return undefined
+        if (!response.ok) {
+          let detail = ''
+          if (typeof response.json === 'function') {
+            try {
+              const body = await response.json() as { error?: unknown }
+              if (typeof body?.error === 'string' && body.error.trim().length > 0) {
+                detail = `：${body.error.trim()}`
+              }
+            } catch {
+              // Non-JSON error body; keep the HTTP status alone.
+            }
+          }
+          this.lastCheckError = typeof response.status === 'number' ? `HTTP ${response.status}${detail}` : '请求失败'
+          return undefined
+        }
         const state = sanitizeState(await response.json(), this.state?.current ?? '')
-        if (generation !== this.generation || state === undefined) return undefined
+        if (generation !== this.generation) return undefined
+        if (state === undefined) {
+          this.lastCheckError = '响应格式无效'
+          return undefined
+        }
         this.state = state
         this.fetchedAt = this.now()
+        this.lastCheckError = undefined
         return state
-      } catch {
+      } catch (err) {
+        this.lastCheckError = err instanceof Error && err.message.trim().length > 0
+          ? err.message.trim()
+          : '网络请求失败'
         return undefined
       }
     })()

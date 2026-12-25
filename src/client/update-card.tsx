@@ -46,6 +46,7 @@ export type UpdateCardProps = {
 const client = new PluginUpdateClient()
 
 const READING_TEXT = '正在读取更新状态…'
+const LOAD_FAILED_TEXT = '无法读取更新状态，请点击「检查更新」重试。'
 const CHECKING_TEXT = '正在检查更新…'
 const CONFIRM_TEXT = '确认升级？将在 profile 目录执行 pnpm add 更新依赖，完成后需重启 dsh web 生效。'
 
@@ -193,6 +194,16 @@ export function UpdateCard({
       ? settled.body
       : undefined
   })
+  const [loadFailed, setLoadFailed] = useState<boolean>(() => {
+    const settled = prefetch.settled
+    return settled !== undefined && !('body' in settled && settled.body !== undefined)
+  })
+  const [loadError, setLoadError] = useState<string | undefined>(() => {
+    const settled = prefetch.settled
+    return settled !== undefined && !('body' in settled && settled.body !== undefined)
+      ? client.lastError()
+      : undefined
+  })
   const [checking, setChecking] = useState(false)
   const [confirmApply, setConfirmApply] = useState(false)
   const [notesOpen, setNotesOpen] = useState(false)
@@ -201,17 +212,35 @@ export function UpdateCard({
   const [notice, setNotice] = useState<string | undefined>(undefined)
 
   useEffect(() => {
-    let active = true
+    if (prefetch.settled !== undefined) return
+    let cancelled = false
     if (prefetch.pending !== undefined) {
       void prefetch.pending.then((result) => {
-        if (!active) return
+        if (cancelled) return
         if ('body' in result && result.body !== undefined) {
           setState(result.body)
+          setLoadFailed(false)
+          setLoadError(undefined)
+        } else {
+          setLoadFailed(true)
+          setLoadError(client.lastError())
+        }
+      })
+    } else {
+      void client.check().then((result) => {
+        if (cancelled) return
+        if (result !== undefined) {
+          setState(result)
+          setLoadFailed(false)
+          setLoadError(undefined)
+        } else {
+          setLoadFailed(true)
+          setLoadError(client.lastError())
         }
       })
     }
-    return () => { active = false }
-  }, [prefetch.pending])
+    return () => { cancelled = true }
+  }, [prefetch.pending, prefetch.settled])
 
   useEffect(() => {
     onRestartAttention(state?.status === 'applied' || state?.status === 'restart-required')
@@ -228,12 +257,21 @@ export function UpdateCard({
     setConfirmApply(false)
     try {
       const result = await client.check(true)
-      if (result !== undefined) setState(result)
-      else setNotice('无法读取更新状态，请稍后重试。')
+      if (result !== undefined) {
+        setState(result)
+        setLoadFailed(false)
+        setLoadError(undefined)
+      } else if (state === undefined) {
+        setLoadFailed(true)
+        setLoadError(client.lastError())
+      } else {
+        const reason = client.lastError()
+        setNotice(reason ? `无法读取更新状态（${reason}），请稍后重试。` : '无法读取更新状态，请稍后重试。')
+      }
     } finally {
       setChecking(false)
     }
-  }, [])
+  }, [state])
 
   const apply = useCallback(async (version: string) => {
     setConfirmApply(false)
@@ -267,7 +305,7 @@ export function UpdateCard({
   const upgradeable = state?.status === 'available' && typeof state.latest === 'string'
   const noteVersion = state === undefined ? undefined : releaseNoteVersion(state)
   const toneClass = description === undefined
-    ? 'dsh-wsa-status-text--muted'
+    ? (loadFailed ? 'dsh-wsa-status-text--error' : 'dsh-wsa-status-text--muted')
     : description.tone === 'error'
       ? 'dsh-wsa-status-text--error'
       : description.tone === 'success'
@@ -293,8 +331,14 @@ export function UpdateCard({
           <div className="dsh-wsa-row-main">
             <div className="dsh-wsa-row-body">
               <div className="dsh-wsa-row-label">当前状态</div>
-              <p className={`dsh-wsa-row-desc dsh-wsa-status-text ${toneClass}`}>
-                {description === undefined ? READING_TEXT : description.text}
+              <p className={`dsh-wsa-row-desc dsh-wsa-status-text ${checking ? 'dsh-wsa-status-text--muted' : toneClass}`}>
+                {checking
+                  ? CHECKING_TEXT
+                  : description === undefined
+                    ? (loadFailed
+                        ? (loadError ? `无法读取更新状态（${loadError}），请点击「检查更新」重试。` : LOAD_FAILED_TEXT)
+                        : READING_TEXT)
+                    : description.text}
               </p>
             </div>
             {upgradeable && !confirmApply && (
@@ -413,7 +457,7 @@ export function UpdateCard({
 /** Prefetch at bundle load, mirroring `startPrefetch` in `src/client/index.tsx`. */
 export function startUpdatePrefetch(): () => UpdatePrefetch {
   let inflight: Promise<UpdateFetchResult> | undefined = client.check().then(
-    (body): UpdateFetchResult => ({ body }),
+    (body): UpdateFetchResult => (body !== undefined ? { body } : { failed: true }),
     (): UpdateFetchResult => ({ failed: true }),
   )
 
