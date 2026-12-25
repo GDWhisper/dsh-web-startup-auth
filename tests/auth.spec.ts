@@ -1737,6 +1737,18 @@ describe('resource-form routes and fallback (dsh 0.2.2+)', () => {
       expect(byPath.get(path)?.auth).toBe('anonymous')
     }
   })
+
+  it('registers the built-in update routes behind the required auth policy', () => {
+    const { routes } = fakeWebAuthContext('0.0.0.0')
+    const byPath = new Map(routes.map((route) => [route.path, route as WebRoute & { auth?: string }]))
+    for (const path of [
+      '/api/plugin-update/check',
+      '/api/plugin-update/notes',
+      '/api/plugin-update/apply',
+    ]) {
+      expect(byPath.get(path)?.auth).toBe('required')
+    }
+  })
 })
 
 // ── GET /api/auth/status: the front end redirects on its verdict ─────────────

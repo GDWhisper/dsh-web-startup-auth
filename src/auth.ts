@@ -41,6 +41,9 @@ import { credentialKey } from '@deepseek-ai/dsh-credentials'
 import { isValidSessionMaxAgeDays, SESSION_MAX_AGE_CHOICES } from './session-limits.ts'
 import { readPluginManifest } from './plugin-manifest.ts'
 import { WEB_STARTUP_SERVICE, type WebStartupValues } from './startup.ts'
+import { createPluginUpdateRoutes } from './plugin-update-routes.ts'
+import { createProfileInstaller } from './plugin-update-install.ts'
+import { UpdateService, type UpdateManagerLike } from './update.ts'
 import {
   createRestartController,
   RESTART_STATUS_PATH,
@@ -1905,6 +1908,35 @@ export function apply(ctx: Context, _config: Config): void {
       unregisterStop()
     }
   }, 'web-auth: remote restart routes')
+
+  // ── 4d. Built-in update channel (protected like the remote restart routes) ──
+  // The plugin never downloads files itself: it asks the harness plugin manager
+  // for facts and delegates the install to `pnpm add` in the profile directory
+  // (see `plugin-update-install.ts` for why `updateBundle` cannot be used here).
+  // `ctx.get` deliberately avoids an `inject` requirement so a host without the
+  // service still loads this plugin (and reports `unsupported`). Registered
+  // after the `webServer.register` wrapper so every update endpoint sits behind
+  // both our session gate and upstream's admission.
+  const updateService = new UpdateService({
+    resolveManager: () => (ctx as unknown as { get(key: string): unknown }).get('pluginManager') as
+      | UpdateManagerLike
+      | undefined,
+    currentVersion: pluginManifest.version ?? '',
+    installExactVersion: createProfileInstaller(ctx),
+  })
+  ctx.effect(() => {
+    const startup = (ctx as unknown as { get(key: string): unknown }).get(WEB_STARTUP_SERVICE) as
+      | WebStartupValues
+      | undefined
+    const unregisters = createPluginUpdateRoutes({
+      service: updateService,
+      publicUrl: startup?.publicUrl,
+      expectedProtocol: (webServer as { protocol?: unknown }).protocol === 'https:' ? 'https:' : undefined,
+    }).map(route => webServer.register(route))
+    return () => {
+      for (const unregister of unregisters) unregister()
+    }
+  }, 'web-auth: plugin update routes')
 
   // ── 5. Provide the auth service ───────────────────────────────────────────
   const service: WebAuthService = {

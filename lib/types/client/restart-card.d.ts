@@ -58,10 +58,12 @@ export type RestartCardProps = {
     cardStyle: CSSProperties;
     /** Shared button base style from `AuthSection`. */
     buttonStyle: CSSProperties;
+    /** Highlight the restart button after an in-app plugin upgrade. */
+    attention?: boolean;
 };
 /**
  * Renders the "服务控制" card with pre-flight status awareness, anchored
  * confirmation popovers for restart and stop, and bounded recovery polling
  * until the server returns after a restart.
  */
-export declare function RestartCard({ takePrefetch, disabled, onBusyChange, cardStyle, buttonStyle, }: RestartCardProps): ReactElement;
+export declare function RestartCard({ takePrefetch, disabled, onBusyChange, cardStyle, buttonStyle, attention, }: RestartCardProps): ReactElement;

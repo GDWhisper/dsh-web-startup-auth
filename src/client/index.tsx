@@ -16,6 +16,7 @@ import { useCallback, useEffect, useState } from 'react'
 // Inlined by tsdown (dependency-free constants module shared with the node half).
 import { SESSION_MAX_AGE_CHOICES } from '../session-limits.ts'
 import { readRestartStatus, RestartCard } from './restart-card.tsx'
+import { startUpdatePrefetch, UpdateCard } from './update-card.tsx'
 
 /**
  * Service required before the section can be registered. The settings
@@ -172,6 +173,7 @@ const takeSessionMaxAgePrefetch = startPrefetch(readSessionMaxAge)
 const takeSlideVerificationPrefetch = startPrefetch(readSlideVerification)
 const takeAboutPrefetch = startPrefetch(readAbout)
 const takeRestartStatusPrefetch = startPrefetch(readRestartStatus)
+const takeUpdatePrefetch = startUpdatePrefetch()
 
 /**
  * The account state behind the tab.
@@ -454,7 +456,9 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
   const [confirm, setConfirm] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
   const [restartBusy, setRestartBusy] = useState(false)
-  const busy = authBusy || restartBusy
+  const [updateBusy, setUpdateBusy] = useState(false)
+  const [restartAttention, setRestartAttention] = useState(false)
+  const busy = authBusy || restartBusy || updateBusy
   const [notice, setNotice] = useState<Notice | undefined>(undefined)
   const [confirmingSignOut, setConfirmingSignOut] = useState(false)
   /** Which edit form (if any) is expanded; both start collapsed. */
@@ -1101,12 +1105,22 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
         </section>
       )}
 
+      <UpdateCard
+        takePrefetch={takeUpdatePrefetch}
+        disabled={busy}
+        onBusyChange={setUpdateBusy}
+        onRestartAttention={setRestartAttention}
+        cardStyle={cardStyle}
+        buttonStyle={buttonStyle}
+      />
+
       <RestartCard
         takePrefetch={takeRestartStatusPrefetch}
-        disabled={authBusy}
+        disabled={busy}
         onBusyChange={setRestartBusy}
         cardStyle={cardStyle}
         buttonStyle={buttonStyle}
+        attention={restartAttention}
       />
 
       {/* Static identity for issue reports: the version is the running server's

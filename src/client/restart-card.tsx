@@ -186,6 +186,8 @@ export type RestartCardProps = {
   cardStyle: CSSProperties
   /** Shared button base style from `AuthSection`. */
   buttonStyle: CSSProperties
+  /** Highlight the restart button after an in-app plugin upgrade. */
+  attention?: boolean
 }
 
 type ConfirmAction = null | 'restart' | 'stop'
@@ -227,6 +229,7 @@ export function RestartCard({
   onBusyChange,
   cardStyle,
   buttonStyle,
+  attention = false,
 }: RestartCardProps): ReactElement {
   const [prefetch] = useState(takePrefetch)
   const initialBody = prefetch.settled !== undefined && 'body' in prefetch.settled
@@ -601,10 +604,17 @@ export function RestartCard({
   const stopButtonDisabled = locked || status === undefined || statusLoading || statusFailed || !canStop
 
   return (
-    <section style={cardStyle}>
+    <section style={attention
+      ? { ...cardStyle, borderColor: 'var(--dsw-alias-state-warning-primary, #d48806)' }
+      : cardStyle}>
       <h2 style={{ fontSize: 16, fontWeight: 600, margin: '0 0 4px', color: 'var(--dsw-alias-label-primary, #333)' }}>
         服务控制
       </h2>
+      {attention && (
+        <p style={{ fontSize: 13, margin: '0 0 10px', color: 'var(--dsw-alias-state-warning-primary, #d48806)' }}>
+          插件已更新，请点击「重启 dsh web」使新版本生效。
+        </p>
+      )}
 
       {statusFailed ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>

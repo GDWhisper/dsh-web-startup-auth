@@ -1,0 +1,245 @@
+/**
+ * Browser half of the built-in update channel (pure TS, no React).
+ *
+ * Wraps the three protected `/api/plugin-update/*` endpoints with a ten-minute
+ * throttle, shared in-flight reads, an apply re-entry guard and a generation
+ * counter so a check that started before an install can never land afterwards
+ * and overwrite the install's verdict with a stale `available`.
+ */
+
+import type { PluginReleaseNotes, PluginUpdateState } from '../update.ts'
+
+export const UPDATE_CHECK_PATH = '/api/plugin-update/check'
+export const UPDATE_NOTES_PATH = '/api/plugin-update/notes'
+export const UPDATE_APPLY_PATH = '/api/plugin-update/apply'
+
+const UPDATE_TTL_MS = 10 * 60 * 1000
+const NOTES_TTL_MS = 10 * 60 * 1000
+const NOTES_FAILURE_TTL_MS = 60 * 1000
+
+export interface UpdateClientOptions {
+  fetchImpl?: typeof fetch
+  now?: () => number
+}
+
+/**
+ * Pick one half of bilingual release notes (Chinese first, a line holding
+ * only `---`, English second). Anything else is returned whole rather than
+ * guessing which part a reader wants.
+ */
+export function pickReleaseLanguage(body: string, language: 'zh' | 'en' = 'zh'): string {
+  const halves: string[] = []
+  let current: string[] = []
+  for (const line of body.split(/\r?\n/)) {
+    if (line.trim() === '---') {
+      halves.push(current.join('\n'))
+      current = []
+      continue
+    }
+    current.push(line)
+  }
+  halves.push(current.join('\n'))
+  if (halves.length !== 2) return body.trim()
+  return (language === 'zh' ? halves[0] : halves[1]).trim()
+}
+
+/** Only http(s) links may be rendered from remote release text. */
+export function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw)
+    return url.protocol === 'https:' || url.protocol === 'http:'
+  } catch {
+    return false
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? value as Record<string, unknown> : {}
+}
+
+function sanitizeState(value: unknown, fallbackCurrent: string): PluginUpdateState | undefined {
+  const row = asRecord(value)
+  const status = row.status
+  const allowed = new Set([
+    'unsupported', 'not-installed', 'source-install', 'managed', 'current', 'available',
+    'applying', 'busy', 'applied', 'restart-required', 'failed',
+  ])
+  if (typeof status !== 'string' || !allowed.has(status)) return undefined
+  return {
+    status: status as PluginUpdateState['status'],
+    current: typeof row.current === 'string' ? row.current : fallbackCurrent,
+    ...(typeof row.installed === 'string' ? { installed: row.installed } : {}),
+    ...(typeof row.latest === 'string' ? { latest: row.latest } : {}),
+    ...(typeof row.publishedAt === 'string' ? { publishedAt: row.publishedAt } : {}),
+    ...(typeof row.message === 'string' ? { message: row.message } : {}),
+  }
+}
+
+function sanitizeNotes(value: unknown, version: string, fallbackUrl: string): PluginReleaseNotes {
+  const row = asRecord(value)
+  return {
+    version,
+    url: typeof row.url === 'string' && isSafeHttpUrl(row.url) ? row.url : fallbackUrl,
+    source: row.source === 'github' ? 'github' : 'none',
+    ...(typeof row.body === 'string' ? { body: row.body } : {}),
+    ...(row.truncated === true ? { truncated: true } : {}),
+    ...(typeof row.message === 'string' ? { message: row.message } : {}),
+  }
+}
+
+function releaseUrl(version: string): string {
+  return `https://github.com/GDWhisper/dsh-web-startup-auth/releases/tag/v${version}`
+}
+
+export class PluginUpdateClient {
+  private readonly fetchImpl: typeof fetch
+  private readonly now: () => number
+  private state?: PluginUpdateState
+  private fetchedAt = 0
+  private inflight?: Promise<PluginUpdateState | undefined>
+  private applying = false
+  private generation = 0
+  private readonly notes = new Map<string, { at: number; notes: PluginReleaseNotes }>()
+  private readonly notesInflight = new Map<string, Promise<PluginReleaseNotes>>()
+
+  constructor(options: UpdateClientOptions = {}) {
+    this.fetchImpl = options.fetchImpl ?? fetch
+    this.now = options.now ?? Date.now
+  }
+
+  /** Last known state (for the card's initial render / tests). */
+  currentState(): PluginUpdateState | undefined {
+    return this.state
+  }
+
+  /** Read the update state, throttled to ten minutes unless `force`. */
+  async check(force = false): Promise<PluginUpdateState | undefined> {
+    if (this.inflight !== undefined) return this.inflight
+    if (!force && this.state !== undefined && this.now() - this.fetchedAt < UPDATE_TTL_MS) {
+      return this.state
+    }
+    const generation = this.generation
+    const read = (async (): Promise<PluginUpdateState | undefined> => {
+      try {
+        const response = await this.fetchImpl(UPDATE_CHECK_PATH, {
+          credentials: 'same-origin',
+          cache: 'no-store',
+        })
+        if (!response.ok) return undefined
+        const state = sanitizeState(await response.json(), this.state?.current ?? '')
+        if (generation !== this.generation || state === undefined) return undefined
+        this.state = state
+        this.fetchedAt = this.now()
+        return state
+      } catch {
+        return undefined
+      }
+    })()
+    this.inflight = read
+    try {
+      return await read
+    } finally {
+      this.inflight = undefined
+    }
+  }
+
+  /**
+   * Install one exact stable version. A transport interruption does NOT prove
+   * the install did not happen (`pnpm add` may have finished before the answer
+   * reached the browser), so it lands on `restart-required` with `installed`
+   * dropped rather than restoring `available` and pretending nothing changed.
+   */
+  async apply(version: string): Promise<PluginUpdateState | undefined> {
+    if (this.applying) return undefined
+    this.applying = true
+    this.generation += 1
+    const previous = this.state
+    if (previous !== undefined) {
+      this.state = { ...previous, status: 'applying' }
+    }
+    try {
+      const response = await this.fetchImpl(UPDATE_APPLY_PATH, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ version }),
+      })
+      const body = asRecord(await response.json().catch(() => ({})))
+      if (!response.ok) {
+        // Pre-install rejections never began modifying the bundle.
+        const message = typeof body.error === 'string' ? body.error : `update server answered ${String(response.status)}`
+        const status: PluginUpdateState['status'] = response.status === 409
+          ? 'applying'
+          : response.status === 503
+            ? 'unsupported'
+            : 'failed'
+        const rejected: PluginUpdateState = {
+          status,
+          current: previous?.current ?? '',
+          ...(status === 'failed' && previous !== undefined ? { installed: previous.installed } : {}),
+          message,
+        }
+        this.state = rejected
+        this.fetchedAt = 0
+        return rejected
+      }
+      const state = sanitizeState(body, previous?.current ?? '')
+      if (state !== undefined) {
+        this.state = state
+        this.fetchedAt = this.now()
+        return state
+      }
+      throw new Error('update server returned an invalid state')
+    } catch (error) {
+      // Only a transport interruption reaches here: the response never arrived,
+      // so the disk may already hold the new version.
+      const message = error instanceof Error ? error.message : String(error)
+      const interrupted: PluginUpdateState = previous !== undefined
+        ? { ...previous, status: 'restart-required', installed: undefined, message }
+        : { status: 'restart-required', current: '', message }
+      this.state = interrupted
+      this.fetchedAt = 0
+      return interrupted
+    } finally {
+      this.generation += 1
+      this.applying = false
+    }
+  }
+
+  /** Read one version's release notes, cached per version; `force` bypasses both caches. */
+  async releaseNotes(version: string, force = false): Promise<PluginReleaseNotes> {
+    if (!force) {
+      const cached = this.notes.get(version)
+      if (cached !== undefined) {
+        const ttl = cached.notes.source === 'none' ? NOTES_FAILURE_TTL_MS : NOTES_TTL_MS
+        if (this.now() - cached.at < ttl) return cached.notes
+      }
+    }
+    const inflight = this.notesInflight.get(version)
+    if (inflight !== undefined) return inflight
+    const read = (async (): Promise<PluginReleaseNotes> => {
+      const page = releaseUrl(version)
+      let notes: PluginReleaseNotes
+      try {
+        const response = await this.fetchImpl(
+          `${UPDATE_NOTES_PATH}?version=${encodeURIComponent(version)}${force ? '&refresh=1' : ''}`,
+          { credentials: 'same-origin', cache: 'no-store' },
+        )
+        notes = response.ok
+          ? sanitizeNotes(await response.json(), version, page)
+          : { version, url: page, source: 'none' }
+      } catch {
+        notes = { version, url: page, source: 'none' }
+      }
+      this.notes.set(version, { at: this.now(), notes })
+      return notes
+    })()
+    this.notesInflight.set(version, read)
+    try {
+      return await read
+    } finally {
+      this.notesInflight.delete(version)
+    }
+  }
+}

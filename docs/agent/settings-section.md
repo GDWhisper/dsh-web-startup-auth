@@ -1,6 +1,6 @@
 # 设置面板「远程&认证」标签页（前端插件 + UI 行为）
 
-> 覆盖：前端插件机制在本项目的落地、slot 注册、导航图标 DOM 替换、暗黑模式 token、后端读的预取与未知态闸门、账号卡四态、服务控制卡、插件信息卡（版本/仓库）。通用前端插件知识见 `dsh-plugin-basics.md`。
+> 覆盖：前端插件机制在本项目的落地、slot 注册、导航图标 DOM 替换、暗黑模式 token、后端读的预取与未知态闸门、账号卡四态、插件升级卡、服务控制卡、插件信息卡（版本/仓库）。通用前端插件知识见 `dsh-plugin-basics.md`。
 
 ## 机制总览
 
@@ -12,7 +12,7 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 - **必须插「包根行」**：`ClientModuleRegistry` 按 loader entry 的 `name`（patch 里 insert 的 `name` 字段）当包名去解析 `package.json` 读 `dsh.client`，所以 `cordis.patch.yml` 里除了 `remote-web-startup`/`web-auth` 两个子路径行，还插了一条 **`- id: dsh-web-startup-auth / name: dsh-web-startup-auth`**（纯包名）。删掉它标签页就不会出现。`src/index.ts` 的空 `apply()` 就是为这个包根行存在的（模仿 `ui-settings` 的 node half）。
 - `lib/client.js` 由 `tsdown`（`tsdown.config.ts`，模仿 harness 的 `clientBundle` preset）打包，格式为 `window.__ModuleLoader__.load({ id, factory })`；`react`/`@deepseek-ai/cordis`/`ui-slots` 保持 external（loader 模块表提供），其余依赖内联。
 - 组件 props 必须匹配 `PropsRuntime<'settings.section'>`（owner share 是 `{ close }`），不能用裸 `SettingsSectionOwnerProps`。
-- 前端插件：单层插件 `inject: ['slots']`（等 slots 服务就绪）直接注册「远程&认证」标签页；标签页调 `/api/auth/*`、`/api/remote/restart*` 与 `/api/remote/stop` 走普通 `fetch`，不走 connection RPC。**镜像/持久化侧无需本插件处理**（远程 mirror host 化由 tapIndex 的 `__DSH_TRANSPORT__.ownsHost` hook 承担，见 `native-auth-bridge.md`「浏览器端 scope gate」）。
+- 前端插件：单层插件 `inject: ['slots']`（等 slots 服务就绪）直接注册「远程&认证」标签页；标签页调 `/api/auth/*`、`/api/plugin-update/*`、`/api/remote/restart*` 与 `/api/remote/stop` 走普通 `fetch`，不走 connection RPC。**镜像/持久化侧无需本插件处理**（远程 mirror host 化由 tapIndex 的 `__DSH_TRANSPORT__.ownsHost` hook 承担，见 `native-auth-bridge.md`「浏览器端 scope gate」）。
 - **0.1.2 客户端类型变化**：`@deepseek-ai/dsh-client-runtime` 包（旧 `ClientContext` 来源）已被上游删除，客户端插件直接 `import type { Context } from '@deepseek-ai/cordis'`（cordis 代理在运行时按服务名取属性）；`slots`/`settingsScope` 等 Context 成员的类型合并由消费方的 assembly 包提供，本插件用**窄结构断言**读取（见 `src/client/index.tsx` 注释）而不声明 merge，避免依赖未安装的类型包。
 - 改了 `cordis.patch.yml` 或前端插件后**必须重启 `dsh web`**（patch 按包名缓存、不热加载）。
 
@@ -43,6 +43,16 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 修复（`src/client/index.tsx`）：新增 `statusUnknown`（`failed || session === undefined || trusted === undefined`）——未知态**不渲染身份行、不渲染任何按钮**，只显示「正在读取登录状态…」；新增 `failed`（非 2xx 或网络错）显示「无法读取登录状态，请重新打开此设置页。」，同样不下"未登录"的结论；`setUsername` 改为每次应答**显式赋值**（有值设值、无值清空），避免旧身份残留到新状态。
 
 **观察哨**：以后任何按 status 推断身份/登录态的新 UI 都必须先过 `statusUnknown` 这道闸。
+
+## 插件升级卡片（`src/client/update-card.tsx` + `src/client/update-store.ts`）
+
+参考 `dsh-ntr` 的内置升级渠道实现（`/home/pax/coding/dsh-ntr/src/update.ts`），但走本插件的 HTTP `/api/plugin-update/{check,notes,apply}` 通道而不是 ACP RPC：
+
+- **服务端**（`src/update.ts` + `src/plugin-update-routes.ts` + `src/plugin-update-install.ts`）：`ctx.get('pluginManager')` 惰性探测（cordis `Context.get` 无 inject 门禁，故不写进 `inject`，宿主无服务时降级 `unsupported`）；纯函数 `compareVersions` / `registryPlan` / `pickUpdateTarget` / `isRegistrySpec` / `bundleEligibility` 直接移植自 dsh-ntr；`check()` 按宿主 registry 链查 npm packument，只提供稳定未 deprecated 的 `x.y.z`（10min 缓存、8s 超时）；`releaseNotes(version)` 读 GitHub Releases API `tags/v<version>`，失败仅给发布页 URL。
+- **为什么不能用宿主 `updateBundle`（隔离实例实测 0.3.0-rc.2）**：`updateBundle` 在 HMR 下先 `removeBundle` 再 `installBundle`。本插件 owns `--host 0.0.0.0` / `::` 的 startup 入口，卸载瞬间 stock `web-app/startup` 恢复并拒绝通配地址（`program.error`），正在运行的 `dsh web` 直接退出，安装无法完成且 profile 的 `dsh.profile.bundles` 停在半卸载状态。因此 `apply(version)` 改为注入 `createProfileInstaller(ctx)`，在 `profileContext.dir` 执行 `pnpm add dsh-web-startup-auth@<version>`（可带 `--registry=<answering base>`，execFile 无 shell、version 受 `STABLE_SEMVER` 约束），**不触发 HMR 卸载**，成功后固定返回 `restart-required`，由用户点击「重启 dsh web」使新版本生效。实测（`--host 0.0.0.0`）：`check` → `available`、同源 `POST apply` → `restart-required`（期间 SPA 保持 200）、重启后 `check` → `current`。
+- **安全**：三条路由在 `/api/auth/*` 之外、`auth: 'required'`，注册在 `src/auth.ts` 包装 `webServer.register` 之后（dsh 0.3.0 上还叠加原生 `dsh-auth-*` cookie 准入）；`POST` 另验 `Content-Type: application/json`、`isSameOriginRequest`（Origin/Sec-Fetch-Site）、1MB 上限与 `STABLE_SEMVER` 且 `> current`，全部 `cache-control: no-store`。`apply` 会拉起 `pnpm add` 子进程，因此执行边界同样依赖会话门禁 + 同源校验 + `execFile` 无 shell + 版本/registry 白名单（无凭据 http(s) URL），只改 profile 依赖、不触碰系统或宿主包目录。
+- **前端**：`startUpdatePrefetch()` 与其余读一样在模块顶层预取（见上「预取」节）；`PluginUpdateClient` 做 10min TTL、共享 in-flight、`applying` 防重入与 `generation` 丢弃晚到 check；网络中断（响应未到）落 `restart-required` 并清 `installed`，而 400/403/415/503 等预检拒绝落 `failed`/`unsupported`，不误判成「可能已装上」。发布说明按 `---` 选中文/英文半，用 React 元素做极简 markdown 渲染（仅 http(s) 链接，**禁止 `dangerouslySetInnerHTML`**）。
+- **升级后联动**：`applied` / `restart-required` 时给紧邻的 `<RestartCard>` 传入 `attention={true}`（高亮边框 + 提示「插件已更新，请点击『重启 dsh web』使新版本生效」），**不自动重启**。`source-install`（含本机 `link:` 开发安装）、`managed`、`unsupported` 只展示提示并禁用升级按钮，不触碰本地文件。
 
 ## 服务控制卡片（`src/client/restart-card.tsx`）
 

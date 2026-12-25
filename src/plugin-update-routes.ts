@@ -1,0 +1,164 @@
+/**
+ * HTTP routes for the built-in update channel.
+ *
+ * All three live outside `/api/auth/*` and are registered with `auth: 'required'`
+ * AFTER `web-auth` wrapped `webServer.register`, so they are protected by both
+ * our session gate and upstream's native-cookie admission. The POST additionally
+ * requires `application/json` and a same-origin `Origin` / `Sec-Fetch-Site`
+ * before touching the harness plugin manager.
+ */
+
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
+import { isSameOriginRequest } from './restart.ts'
+import { STABLE_SEMVER, compareVersions, type UpdateService } from './update.ts'
+
+export const PLUGIN_UPDATE_CHECK_PATH = '/api/plugin-update/check'
+export const PLUGIN_UPDATE_NOTES_PATH = '/api/plugin-update/notes'
+export const PLUGIN_UPDATE_APPLY_PATH = '/api/plugin-update/apply'
+
+const MAX_BODY_BYTES = 1024 * 1024
+
+export interface PluginUpdateRouteDeps {
+  service: UpdateService
+  publicUrl?: string
+  expectedProtocol?: string
+}
+
+function sendJson(res: ServerResponse, status: number, data: Record<string, unknown>): void {
+  res.writeHead(status, {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+  })
+  res.end(JSON.stringify(data))
+}
+
+function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let total = 0
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.length
+      if (total > MAX_BODY_BYTES) {
+        reject(new Error('request body too large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
+        resolve(typeof parsed === 'object' && parsed !== null
+          ? parsed as Record<string, unknown>
+          : {})
+      } catch (error) {
+        reject(error)
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+function isJsonContentType(header: string | string[] | undefined): boolean {
+  if (typeof header !== 'string') return false
+  const mediaType = header.trim().toLowerCase().split(';', 1)[0]?.trim() ?? ''
+  return mediaType === 'application/json'
+}
+
+/** Build the three protected update routes, ready for `webServer.register`. */
+export function createPluginUpdateRoutes(deps: PluginUpdateRouteDeps): WebRoute[] {
+  const { service, publicUrl, expectedProtocol } = deps
+  return [
+    {
+      kind: 'exact',
+      path: PLUGIN_UPDATE_CHECK_PATH,
+      auth: 'required',
+      handler: async (req, res) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          sendJson(res, 405, { error: 'method not allowed' })
+          return
+        }
+        try {
+          sendJson(res, 200, await service.check() as unknown as Record<string, unknown>)
+        } catch (error) {
+          sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
+        }
+      },
+    },
+    {
+      kind: 'exact',
+      path: PLUGIN_UPDATE_NOTES_PATH,
+      auth: 'required',
+      handler: async (req, res) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          sendJson(res, 405, { error: 'method not allowed' })
+          return
+        }
+        let url: URL
+        try {
+          url = new URL(req.url ?? '/', 'http://localhost')
+        } catch {
+          sendJson(res, 400, { error: 'invalid request url' })
+          return
+        }
+        const version = url.searchParams.get('version') ?? ''
+        if (!STABLE_SEMVER.test(version)) {
+          sendJson(res, 400, { error: 'version must be a stable semver (x.y.z)' })
+          return
+        }
+        const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true'
+        try {
+          sendJson(res, 200, await service.releaseNotes(version, refresh) as unknown as Record<string, unknown>)
+        } catch (error) {
+          sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
+        }
+      },
+    },
+    {
+      kind: 'exact',
+      path: PLUGIN_UPDATE_APPLY_PATH,
+      auth: 'required',
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          sendJson(res, 405, { error: 'method not allowed' })
+          return
+        }
+        if (!isJsonContentType(req.headers['content-type'])) {
+          sendJson(res, 415, { error: 'content-type must be application/json' })
+          return
+        }
+        if (!isSameOriginRequest(req, publicUrl, expectedProtocol)) {
+          sendJson(res, 403, { error: 'cross-origin update request refused' })
+          return
+        }
+        let body: Record<string, unknown>
+        try {
+          body = await readJsonBody(req)
+        } catch {
+          sendJson(res, 400, { error: 'invalid json body' })
+          return
+        }
+        const version = typeof body.version === 'string' ? body.version.trim() : ''
+        if (!STABLE_SEMVER.test(version) || compareVersions(version, service.currentVersion) <= 0) {
+          sendJson(res, 400, { error: 'version must be a stable semver newer than the running plugin' })
+          return
+        }
+        try {
+          const state = await service.apply(version)
+          if (state.status === 'applying') {
+            sendJson(res, 409, state as unknown as Record<string, unknown>)
+            return
+          }
+          if (state.status === 'unsupported') {
+            sendJson(res, 503, state as unknown as Record<string, unknown>)
+            return
+          }
+          sendJson(res, 200, state as unknown as Record<string, unknown>)
+        } catch (error) {
+          sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
+        }
+      },
+    },
+  ]
+}
