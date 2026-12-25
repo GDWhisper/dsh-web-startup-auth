@@ -189,3 +189,21 @@ describe('package manifest plugin card metadata', () => {
     expect(zh.meta?.description).not.toBe(en.meta?.description)
   })
 })
+
+/**
+ * The plugin market (awesome-dsh-plugin / dsh-market) reads `screenshots.json`
+ * from the repository root for the card's image preview; without it, relative
+ * README images are not picked up. Keep the declared paths pointing at the
+ * actual image referenced by both READMEs.
+ */
+describe('market screenshots metadata', () => {
+  const rootDir = join(import.meta.dirname, '..')
+  const screenshots = JSON.parse(readFileSync(join(rootDir, 'screenshots.json'), 'utf8')) as string[]
+
+  it('declares the login page preview used by both READMEs', () => {
+    expect(screenshots).toEqual(['docs/login-page.png'])
+    expect(statSync(join(rootDir, screenshots[0])).isFile()).toBe(true)
+    expect(readFileSync(join(rootDir, 'README.md'), 'utf8')).toContain(`](${screenshots[0]})`)
+    expect(readFileSync(join(rootDir, 'README.en.md'), 'utf8')).toContain(`](${screenshots[0]})`)
+  })
+})
