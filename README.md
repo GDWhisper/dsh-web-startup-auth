@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="icon.svg" alt="dsh-web-startup-auth" width="84" height="84" />
+<img src="https://raw.githubusercontent.com/GDWhisper/dsh-web-startup-auth/main/icon.svg" alt="dsh-web-startup-auth" width="84" height="84" />
 
 <h1>dsh-web-startup-auth</h1>
 
