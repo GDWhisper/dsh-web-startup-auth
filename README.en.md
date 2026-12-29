@@ -51,7 +51,7 @@ Replaces the stock [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deeps
     </td>
     <td width="50%" valign="top">
       <b>Login &amp; Sessions</b><br />
-      First remote visit guides admin registration; genuine loopback is password-free by default with an optional local-login switch. Issues signed <code>dsh_sid</code> cookies (3–180 days) with light/dark theme support (<a href="./docs/agent/auth-mechanics.md">docs</a>).
+      First remote visit guides admin registration; genuine loopback is password-free by default with an optional local-login switch. Issues signed <code>dsh_sid</code> cookies carrying a session id, backed by a server-side session ledger for per-device sign-out and secret-rotation invalidation; 3–180 days with light/dark theme support (<a href="./docs/agent/auth-mechanics.md">docs</a> · <a href="./docs/agent/remote-access.md">session ledger</a>).
     </td>
   </tr>
   <tr>
@@ -61,7 +61,7 @@ Replaces the stock [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deeps
     </td>
     <td width="50%" valign="top">
       <b>Settings "Remote &amp; Auth" Tab</b><br />
-      Includes Account &amp; Security, Updates &amp; Service, and Logs sub-tabs for password changes, session lifetime, one-click plugin and DSH host updates, structured event log filtering, and running version info (<a href="./docs/agent/settings-section.md">docs</a>).
+      Includes Account &amp; Security, Remote Access, Updates &amp; Service, and Logs sub-tabs: password changes, session lifetime, access address, one-time QR/login links valid for a single use within two minutes, a device list with per-device sign-out, one-click plugin and DSH host updates, structured event log filtering, and running version info (<a href="./docs/agent/settings-section.md">docs</a> · <a href="./docs/agent/remote-access.md">remote access</a>). On dsh 0.3.0+, the official Settings &rarr; Remote connection entry remains, but its panel is replaced with a takeover notice; official pairing requests are not migrated yet.
     </td>
   </tr>
   <tr>
@@ -260,12 +260,13 @@ No. The answer is drawn directly in the image and can be read in ~30 lines of co
 ## Security Notes
 
 - **Transport encryption**: This plugin does not encrypt HTTP traffic; place it behind an HTTPS reverse proxy on untrusted networks, or pass `--tls-cert` / `--tls-key` on dsh &ge; 0.2.1 (cookies automatically gain `; Secure` under TLS).
-- **No per-session revocation**: `dsh_sid` is a self-contained signed cookie, so logout only clears the browser side; changing the password/username or running `auth-reset` rotates the secret and invalidates all sessions.
+- **Per-session revocation**: New `dsh_sid` cookies carry a session id validated by a server-side ledger; sign-out and per-device sign-out in Remote Access revoke that session immediately and close its active WebSockets. Legacy signed cookies remain accepted until they expire but are not listed. Changing the password/username or running `auth-reset` rotates the secret and clears the ledger, invalidating all old sessions at once (the settings UI's password/username changes also close active connections; the CLI `auth-reset` only rotates the secret, so already-open WebSockets survive until the next ledger sync or process restart).
+- **One-time login invitations**: Owners generate them in Remote Access; they last two minutes by default and can be redeemed once. The token stays in the URL fragment, and the server stores only its digest, never log or persist the token. Creating/cancelling requires an authenticated same-origin JSON request; redemption is anonymous but requires the valid token.
 - **First-registration window**: Anyone can register the admin account before credentials exist, so complete setup before exposing the server to untrusted networks.
 - **Rate limiting &amp; password rule**: Registration requires at least 8 characters; login, password change, and username change share per-IP throttling (5 failures / 10 min &rarr; 30 s lock) and global exponential backoff (capped at 5 min, loopback exempt).
 - **Two-layer API gate**: Protected routes default-deny at registration and behind the upstream `connection/request` gate; only host-declared `auth: 'anonymous'` handler/upgrade routes validate callers themselves.
 - **Reverse proxies &amp; `--trusted-host`**: Proxies must forward the real `Host` (hard-coding `127.0.0.1` bypasses login for all traffic), and `X-Forwarded-For` is ignored; `--trusted-host` feeds upstream's Host fence only and never skips auth.
-- **Permissions &amp; hashing**: Passwords use Node's built-in `scryptSync`; credential and log files are stored with mode `0600` inside `0700` directories. See [Auth Mechanics](docs/agent/auth-mechanics.md) and [Native Auth Bridge](docs/agent/native-auth-bridge.md) for details.
+- **Permissions &amp; hashing**: Passwords use Node's built-in `scryptSync`; credential, session-ledger, and log files are stored with mode `0600` inside `0700` directories. See [Auth Mechanics](docs/agent/auth-mechanics.md), [Remote Access](docs/agent/remote-access.md), and [Native Auth Bridge](docs/agent/native-auth-bridge.md) for details.
 
 ---
 
@@ -286,6 +287,7 @@ npm run build       # clean lib/ and run tsc + tsdown
     <a href="./docs/agent/auth-mechanics.md">Auth Mechanics</a> ·
     <a href="./docs/agent/ipv6-bind.md">IPv6 Bind</a> ·
     <a href="./docs/agent/settings-section.md">Settings Panel</a> ·
+    <a href="./docs/agent/remote-access.md">Remote Access</a> ·
     <a href="./docs/agent/human-verification.md">Slider &amp; Rate Limit</a> ·
     <a href="./AGENTS.md">AGENTS.md</a> ·
     <a href="./LICENSE">MIT License</a>

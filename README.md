@@ -51,7 +51,7 @@ dsh plugin --profile web add dsh-web-startup-auth@latest
     </td>
     <td width="50%" valign="top">
       <b>登录认证与会话</b><br />
-      首次远程访问引导注册管理员，默认本机回环免登录，可开启「本机登录校验」；下发签名 <code>dsh_sid</code> cookie，有效期 3–180 天可调，跟随系统明暗主题（<a href="./docs/agent/auth-mechanics.md">说明</a>）。
+      首次远程访问引导注册管理员，默认本机回环免登录，可开启「本机登录校验」；下发带会话 ID 的签名 <code>dsh_sid</code> cookie（服务端会话账本支持按设备退出登录、密钥轮换即失效），有效期 3–180 天可调，跟随系统明暗主题（<a href="./docs/agent/auth-mechanics.md">说明</a> · <a href="./docs/agent/remote-access.md">会话账本</a>）。
     </td>
   </tr>
   <tr>
@@ -61,7 +61,7 @@ dsh plugin --profile web add dsh-web-startup-auth@latest
     </td>
     <td width="50%" valign="top">
       <b>设置面板「远程&amp;认证」</b><br />
-      内置「账号与安全」「更新与服务」「日志」三个子标签，支持改密、调会话期、插件与 DSH 本体的一键升级、查看结构化事件日志与运行版本（<a href="./docs/agent/settings-section.md">说明</a>）。
+      内置「账号与安全」「远程访问」「更新与服务」「日志」四个子标签：支持改密、调会话期；「远程访问」提供访问地址、2 分钟内单次使用的二维码/登录链接、设备列表与按设备退出登录；另含插件与 DSH 本体的一键升级、结构化事件日志与运行版本（<a href="./docs/agent/settings-section.md">说明</a> · <a href="./docs/agent/remote-access.md">远程访问</a>）。在 dsh 0.3.0+ 上，官方设置里的「远程连接」入口会保留，但内容替换为接管说明；官方配对申请暂未迁移。
     </td>
   </tr>
   <tr>
@@ -260,12 +260,13 @@ npm 安装的用户可在 **设置 → 远程&amp;认证 → 更新与服务** �
 ## 安全说明
 
 - **传输加密**：本插件不加密 HTTP 流量，公网或不可信网络请置于 HTTPS 反向代理后，或在 dsh ≥ 0.2.1 上启用 `--tls-cert` / `--tls-key`（启用 TLS 后 cookie 自动携带 `; Secure`）。
-- **会话不可单端撤销**：`dsh_sid` 为自包含签名 cookie，退出登录仅清除浏览器端 cookie；修改密码、修改用户名或执行 `auth-reset` 会轮换密钥，一次性使所有旧会话失效。
+- **会话可撤销**：新签发的 `dsh_sid` 带会话 ID，由服务端账本校验有效性与撤销；「退出登录」和「远程访问」里的设备退出会立即撤销对应会话并关闭其活动 WebSocket。旧版签名 cookie 继续兼容到自身到期，但不进设备列表；修改密码、修改用户名或执行 `auth-reset` 会轮换密钥并清空账本，一次性使所有旧会话失效（设置页改密/改用户名会同时关闭活动连接；命令行 `auth-reset` 只轮换密钥，已建立的 WebSocket 会在下一次账本同步前保持连接）。
+- **一次性登录邀请**：由已登录所有者在「远程访问」生成，默认 2 分钟、单次有效；token 放在 URL fragment 中，服务端只保存摘要，不写入日志或磁盘。生成/取消接口要求已认证的同源 JSON，兑换接口匿名但必须持有有效 token。
 - **首次注册窗口**：凭据未设置前任何访问者都可注册管理员，请先完成注册再暴露到不可信网络。
 - **登录限流与密码要求**：注册密码至少 8 位；登录、改密与改用户名共用每 IP 限流（10 分钟内 5 次失败锁 30 秒）与全局指数退避（封顶 5 分钟，本机豁免全局退避）。
 - **双层 API 保护**：受保护路由在注册层默认拒绝，并叠加官方 `connection/request` 闸门；仅宿主显式声明 `auth: 'anonymous'` 的 handler/upgrade 路由由其自身校验。
 - **反向代理与 `--trusted-host`**：反代必须转发真实 `Host`（若写死 `127.0.0.1` 会导致所有请求被当作本机免登录放行），`X-Forwarded-For` 不被采信；`--trusted-host` 仅透传给上游围栏，不跳过认证。
-- **文件权限与散列**：密码采用 Node 内置 `scryptSync` 加盐散列；凭据与日志文件均以 `0600` 权限保存，目录为 `0700`。更多机制见 [认证机制](docs/agent/auth-mechanics.md) 与 [原生认证桥接](docs/agent/native-auth-bridge.md)。
+- **文件权限与散列**：密码采用 Node 内置 `scryptSync` 加盐散列；凭据、会话账本与日志文件均以 `0600` 权限保存，目录为 `0700`。更多机制见 [认证机制](docs/agent/auth-mechanics.md)、[远程访问](docs/agent/remote-access.md) 与 [原生认证桥接](docs/agent/native-auth-bridge.md)。
 
 ---
 
@@ -286,6 +287,7 @@ npm run build       # 清空 lib/ 并执行 tsc + tsdown
     <a href="./docs/agent/auth-mechanics.md">认证机制</a> ·
     <a href="./docs/agent/ipv6-bind.md">IPv6 绑定</a> ·
     <a href="./docs/agent/settings-section.md">设置面板</a> ·
+    <a href="./docs/agent/remote-access.md">远程访问</a> ·
     <a href="./docs/agent/human-verification.md">滑块与限流</a> ·
     <a href="./AGENTS.md">AGENTS.md</a> ·
     <a href="./LICENSE">MIT License</a>

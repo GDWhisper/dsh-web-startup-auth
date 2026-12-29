@@ -8,7 +8,7 @@
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { randomBytes, scryptSync, createHmac } from 'node:crypto'
 import { DEFAULT_SESSION_MAX_AGE_DAYS, isValidSessionMaxAgeDays, SESSION_MAX_AGE_CHOICES } from './session-limits.ts'
 
@@ -49,6 +49,22 @@ function dshHomeDir(): string {
 /** The persisted credential file (overridable via DSH_WEB_AUTH_FILE for tests). */
 function credentialFile(): string {
   return process.env.DSH_WEB_AUTH_FILE ?? join(dshHomeDir(), 'web-auth.json')
+}
+
+/**
+ * Path of a sibling state file next to the credential file.
+ *
+ * Keeps test overrides (`DSH_WEB_AUTH_FILE`) and multiple profiles from
+ * sharing a global ledger in `$DSH_HOME`: `web-auth.json` yields
+ * `web-auth-sessions.json`, a custom `profile.json` yields
+ * `profile-sessions.json`.
+ * @param suffix - file suffix without the `.json` extension.
+ * @returns the sibling file path.
+ */
+export function authStateFile(suffix: string): string {
+  const credentials = credentialFile()
+  const stem = basename(credentials).replace(/\.json$/i, '')
+  return join(dirname(credentials), `${stem}-${suffix}.json`)
 }
 
 /** In-memory snapshot of the credential file (re-read on every auth). */

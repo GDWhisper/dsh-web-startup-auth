@@ -1,0 +1,597 @@
+/**
+ * “远程访问” sub-tab: the advertised address, one-time browser-login
+ * invitations (QR + copyable link) and the revocable device-session list.
+ *
+ * The component only reads `window.location` in the browser — the plugin is a
+ * client bundle — and never persists invitation material: the token lives in
+ * React state for the lifetime of the open settings panel only.
+ */
+
+import type { ReactElement } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { QRCodeSVG } from 'qrcode.react'
+
+interface RemoteDevice {
+  id: string
+  browser?: string
+  platform?: string
+  current: boolean
+  online: boolean
+  createdAt: number
+  expiresAt: number
+}
+
+interface RemoteAccessState {
+  publicUrl?: string
+  inviteTtlMs: number
+  currentManaged: boolean
+  devices: RemoteDevice[]
+}
+
+interface InviteState {
+  url: string
+  expiresAt: number
+}
+
+interface AccessNoticeState {
+  area: 'address' | 'invite' | 'devices'
+  kind: 'success' | 'error' | 'info'
+  text: string
+}
+
+interface Props {
+  active: boolean
+  /** True while no administrator account exists (the parent knows from status). */
+  registrationPending: boolean
+}
+
+const ACCESS_POLL_MS = 5000
+const REQUEST_TIMEOUT_MS = 15000
+const NOTICE_MS = 6000
+
+function formatTime(ms: number): string {
+  try {
+    return new Intl.DateTimeFormat('zh-CN', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(ms))
+  } catch {
+    return new Date(ms).toLocaleString()
+  }
+}
+
+function formatRemaining(ms: number): string {
+  const total = Math.max(0, Math.ceil(ms / 1000))
+  const minutes = Math.floor(total / 60)
+  const seconds = total % 60
+  return `${minutes}:${String(seconds).padStart(2, '0')}`
+}
+
+function deviceLabel(device: RemoteDevice): string {
+  const browser = device.browser ?? ''
+  const platform = device.platform ?? ''
+  if (browser !== '' && platform !== '') return `${browser} · ${platform}`
+  if (browser !== '') return browser
+  if (platform !== '') return platform
+  return '未知设备'
+}
+
+/** Normalize an absolute HTTP(S) root to a trailing-slash URL. */
+function normalizeBase(raw: string): URL | undefined {
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
+    url.search = ''
+    url.hash = ''
+    if (!url.pathname.endsWith('/')) url.pathname += '/'
+    return url
+  } catch {
+    return undefined
+  }
+}
+
+function baseFromLocation(): URL | undefined {
+  if (typeof window === 'undefined') return undefined
+  return normalizeBase(`${window.location.origin}/`)
+}
+
+/** Whether a hostname cannot be reached by another device. */
+function isUnusableHost(hostname: string): boolean {
+  let host = hostname.toLowerCase()
+  if (host.endsWith('.')) host = host.slice(0, -1)
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
+  if (
+    host === 'localhost'
+    || host.endsWith('.localhost')
+    || host === '0.0.0.0'
+    || host.startsWith('127.')
+  ) return true
+  if (host === '::' || host === '::1' || /^0+(?::0+){7}$/.test(host)) return true
+  if (host.startsWith('::ffff:')) {
+    const tail = host.slice('::ffff:'.length)
+    if (tail.startsWith('127.')) return true
+    const groups = tail.split(':')
+    if (groups.length === 2 && /^7f[0-9a-f]{2}$/.test(groups[0] ?? '') && /^[0-9a-f]{1,4}$/.test(groups[1] ?? '')) return true
+  }
+  return false
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // Clipboard API is frequently blocked on plain HTTP; fall through.
+  }
+  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  let area: HTMLTextAreaElement | undefined
+  try {
+    area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    const copied = typeof document.execCommand === 'function' && document.execCommand('copy')
+    return copied
+  } catch {
+    return false
+  } finally {
+    area?.remove()
+    previousFocus?.focus?.()
+  }
+}
+
+function Notice({ notice }: { notice: AccessNoticeState | undefined }): ReactElement | null {
+  if (notice === undefined) return null
+  const className = notice.kind === 'success'
+    ? 'dsh-wsa-notice dsh-wsa-notice--success'
+    : notice.kind === 'error'
+      ? 'dsh-wsa-notice dsh-wsa-notice--error'
+      : 'dsh-wsa-notice dsh-wsa-notice--info'
+  return (
+    <div className={className} role={notice.kind === 'error' ? 'alert' : 'status'}>
+      <span>{notice.text}</span>
+    </div>
+  )
+}
+
+/**
+ * Render the remote-access tab content.
+ * @param props - active-tab flag and whether admin registration is still pending.
+ * @returns the address card, invitation card and device list.
+ */
+export function RemoteAccessPanel({ active, registrationPending }: Props): ReactElement {
+  const [data, setData] = useState<RemoteAccessState | undefined>(undefined)
+  const [loadError, setLoadError] = useState<string | undefined>(undefined)
+  const [reloadToken, setReloadToken] = useState(0)
+  const [invite, setInvite] = useState<InviteState | undefined>(undefined)
+  const [now, setNow] = useState(() => Date.now())
+  const [notice, setNotice] = useState<AccessNoticeState | undefined>(undefined)
+  const [confirmingDevice, setConfirmingDevice] = useState<string | undefined>(undefined)
+  const [busy, setBusy] = useState<'invite' | 'cancel' | 'revoke' | null>(null)
+  const noticeTimer = useRef<number | undefined>(undefined)
+
+  const showNotice = useCallback((next: AccessNoticeState | undefined) => {
+    if (noticeTimer.current !== undefined) {
+      window.clearTimeout(noticeTimer.current)
+      noticeTimer.current = undefined
+    }
+    setNotice(next)
+    if (next !== undefined) {
+      noticeTimer.current = window.setTimeout(() => {
+        noticeTimer.current = undefined
+        setNotice(undefined)
+      }, NOTICE_MS)
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimer.current !== undefined) window.clearTimeout(noticeTimer.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!active) return
+    let cancelled = false
+    let inFlight = false
+    let current: AbortController | undefined
+    const load = async (): Promise<void> => {
+      if (inFlight) return
+      inFlight = true
+      const controller = new AbortController()
+      current = controller
+      const timeout = window.setTimeout(() => { controller.abort() }, REQUEST_TIMEOUT_MS)
+      try {
+        const res = await fetch('/api/remote/access', { cache: 'no-store', signal: controller.signal })
+        if (res.status === 401) {
+          if (!cancelled) setLoadError('登录状态已失效，请重新登录。')
+          return
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const next = await res.json() as RemoteAccessState
+        if (cancelled) return
+        setData(next)
+        setLoadError(undefined)
+      } catch (error) {
+        if (cancelled) return
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          setLoadError('读取远程访问状态超时，请重试。')
+          return
+        }
+        setLoadError('无法读取远程访问状态，请重试。')
+      } finally {
+        window.clearTimeout(timeout)
+        if (current === controller) current = undefined
+        inFlight = false
+      }
+    }
+    void load()
+    const timer = window.setInterval(() => { void load() }, ACCESS_POLL_MS)
+    return () => {
+      cancelled = true
+      current?.abort()
+      window.clearInterval(timer)
+    }
+  }, [active, reloadToken])
+
+  useEffect(() => {
+    if (invite === undefined) return
+    setNow(Date.now())
+    const interval = window.setInterval(() => setNow(Date.now()), 500)
+    const timeout = window.setTimeout(() => {
+      setInvite(current => current === invite ? undefined : current)
+      showNotice({ area: 'invite', kind: 'info', text: '一次性登录邀请已过期，请重新生成。' })
+    }, Math.max(0, invite.expiresAt - Date.now()))
+    return () => {
+      window.clearInterval(interval)
+      window.clearTimeout(timeout)
+    }
+  }, [invite, showNotice])
+
+  const base = normalizeBase(data?.publicUrl ?? '') ?? baseFromLocation()
+  const usableBase = base !== undefined && !isUnusableHost(base.hostname)
+  const baseWarning = base === undefined
+    ? '无法解析当前访问地址。'
+    : !usableBase
+      ? '当前访问地址是回环或通配地址，另一台设备无法访问。请用局域网 IP 访问，或启动时设置 --public-url。'
+      : undefined
+  const httpWarning = base?.protocol === 'http:'
+
+  const reload = useCallback(() => {
+    setLoadError(undefined)
+    setReloadToken(value => value + 1)
+  }, [])
+
+  const generateInvite = useCallback(async () => {
+    if (busy !== null || !usableBase || base === undefined || registrationPending) return
+    setBusy('invite')
+    showNotice(undefined)
+    try {
+      const res = await fetch('/api/remote/invite', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      })
+      const body = await res.json().catch(() => ({})) as {
+        token?: unknown
+        ttlMs?: unknown
+        error?: unknown
+      }
+      if (
+        !res.ok
+        || typeof body.token !== 'string'
+        || body.token === ''
+        || typeof body.ttlMs !== 'number'
+        || !Number.isFinite(body.ttlMs)
+        || body.ttlMs <= 0
+      ) {
+        showNotice({
+          area: 'invite',
+          kind: 'error',
+          text: typeof body.error === 'string' ? body.error : '生成登录邀请失败，请重试',
+        })
+        return
+      }
+      const url = new URL('login', base).href + '#invite=' + body.token
+      setInvite({ url, expiresAt: Date.now() + body.ttlMs })
+      setNow(Date.now())
+      setConfirmingDevice(undefined)
+    } catch {
+      showNotice({ area: 'invite', kind: 'error', text: '生成登录邀请失败，请重试' })
+    } finally {
+      setBusy(null)
+    }
+  }, [busy, usableBase, base, registrationPending, showNotice])
+
+  const cancelInvite = useCallback(async () => {
+    if (busy !== null) return
+    setBusy('cancel')
+    try {
+      const res = await fetch('/api/remote/invite/cancel', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      })
+      if (!res.ok) {
+        showNotice({ area: 'invite', kind: 'error', text: '取消登录邀请失败，请重试' })
+        return
+      }
+      setInvite(undefined)
+      showNotice({ area: 'invite', kind: 'info', text: '已取消一次性登录邀请。' })
+    } catch {
+      showNotice({ area: 'invite', kind: 'error', text: '取消登录邀请失败，请重试' })
+    } finally {
+      setBusy(null)
+    }
+  }, [busy, showNotice])
+
+  const copy = useCallback(async (area: AccessNoticeState['area'], text: string, success: string) => {
+    const copied = await copyText(text)
+    showNotice({
+      area,
+      kind: copied ? 'success' : 'error',
+      text: copied ? success : '复制失败，请手动选择并复制。',
+    })
+  }, [showNotice])
+
+  const revokeDevice = useCallback(async (device: RemoteDevice) => {
+    if (busy !== null) return
+    setBusy('revoke')
+    setConfirmingDevice(undefined)
+    try {
+      const res = await fetch('/api/remote/devices/revoke', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: device.id }),
+      })
+      const body = await res.json().catch(() => ({})) as { error?: unknown }
+      if (!res.ok) {
+        showNotice({
+          area: 'devices',
+          kind: 'error',
+          text: typeof body.error === 'string' ? body.error : '退出设备失败，请重试',
+        })
+        return
+      }
+      showNotice({ area: 'devices', kind: 'success', text: `已退出 ${deviceLabel(device)} 的登录。` })
+      reload()
+    } catch {
+      showNotice({ area: 'devices', kind: 'error', text: '退出设备失败，请重试' })
+    } finally {
+      setBusy(null)
+    }
+  }, [busy, reload, showNotice])
+
+  const loading = data === undefined && loadError === undefined
+  const remainingMs = invite === undefined ? 0 : invite.expiresAt - now
+
+  return (
+    <div className="dsh-wsa-access">
+      {loadError !== undefined && (
+        <div className="dsh-wsa-notice dsh-wsa-notice--error" role="alert">
+          <span>{loadError}</span>
+          <button type="button" className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm" onClick={reload}>
+            重试
+          </button>
+        </div>
+      )}
+
+      {loading && (
+        <div className="dsh-wsa-list">
+          <div className="dsh-wsa-row">
+            <div className="dsh-wsa-row-body">
+              <div className="dsh-wsa-row-label">正在读取远程访问状态…</div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {data !== undefined && (
+        <>
+          <section className="dsh-wsa-group">
+            <div className="dsh-wsa-group-head">
+              <h2 className="dsh-wsa-group-title">访问地址</h2>
+              <button type="button" className="dsh-wsa-btn dsh-wsa-btn--subtle dsh-wsa-btn--sm" onClick={reload}>
+                刷新
+              </button>
+            </div>
+            <div className="dsh-wsa-list">
+              <div className="dsh-wsa-row-stack">
+                <div className="dsh-wsa-row-main">
+                  <div className="dsh-wsa-row-body">
+                    <div className="dsh-wsa-row-label">
+                      {data.publicUrl !== undefined ? '对外访问地址' : '当前访问地址'}
+                    </div>
+                    <p className="dsh-wsa-row-desc">
+                      <code className="dsh-wsa-code">{base?.href ?? '无法解析访问地址'}</code>
+                    </p>
+                    {baseWarning !== undefined && (
+                      <p className="dsh-wsa-access-warning">{baseWarning}</p>
+                    )}
+                    {httpWarning && (
+                      <p className="dsh-wsa-access-warning">
+                        当前为 HTTP 明文连接，登录凭据会明文传输；请仅在可信局域网使用，或配置 HTTPS。
+                      </p>
+                    )}
+                  </div>
+                  <div className="dsh-wsa-row-control">
+                    <button
+                      type="button"
+                      className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
+                      disabled={base === undefined}
+                      onClick={() => { if (base !== undefined) void copy('address', base.href, '已复制访问地址。') }}
+                    >
+                      复制地址
+                    </button>
+                  </div>
+                </div>
+                {notice?.area === 'address' && <Notice notice={notice} />}
+              </div>
+            </div>
+          </section>
+
+          <section className="dsh-wsa-group">
+            <h2 className="dsh-wsa-group-title">一次性登录</h2>
+            <div className="dsh-wsa-list">
+              <div className="dsh-wsa-row-stack">
+                <div className="dsh-wsa-row-main">
+                  <div className="dsh-wsa-row-body">
+                    <div className="dsh-wsa-row-label">二维码 / 登录链接</div>
+                    <p className="dsh-wsa-row-desc">
+                      在另一台设备的浏览器中扫码或打开链接即可登录一次；邀请只能使用一次，默认 2 分钟内有效。
+                    </p>
+                    {registrationPending && (
+                      <p className="dsh-wsa-row-hint">尚未设置管理员账号，无法生成登录邀请。</p>
+                    )}
+                    {!usableBase && !registrationPending && (
+                      <p className="dsh-wsa-row-hint">当前访问地址无法供另一台设备使用，请先修正访问地址。</p>
+                    )}
+                  </div>
+                  <div className="dsh-wsa-row-control">
+                    {invite !== undefined && (
+                      <button
+                        type="button"
+                        className="dsh-wsa-btn dsh-wsa-btn--subtle dsh-wsa-btn--sm"
+                        disabled={busy !== null}
+                        onClick={() => { void cancelInvite() }}
+                      >
+                        取消
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="dsh-wsa-btn dsh-wsa-btn--primary dsh-wsa-btn--sm"
+                      disabled={busy !== null || !usableBase || registrationPending}
+                      onClick={() => { void generateInvite() }}
+                    >
+                      {busy === 'invite' ? '生成中…' : invite !== undefined ? '重新生成' : '生成二维码'}
+                    </button>
+                  </div>
+                </div>
+
+                {invite !== undefined && (
+                  <div className="dsh-wsa-invite">
+                    <div className="dsh-wsa-invite-qr" role="img" aria-label="一次性登录二维码">
+                      <QRCodeSVG
+                        value={invite.url}
+                        size={196}
+                        marginSize={3}
+                        level="M"
+                        bgColor="#ffffff"
+                        fgColor="#111111"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div className="dsh-wsa-invite-body">
+                      <p className="dsh-wsa-invite-countdown">
+                        有效期还剩 <strong>{formatRemaining(remainingMs)}</strong>，只能使用一次。
+                      </p>
+                      <div className="dsh-wsa-invite-linkrow">
+                        <code className="dsh-wsa-invite-link">{invite.url}</code>
+                        <button
+                          type="button"
+                          className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
+                          onClick={() => { void copy('invite', invite.url, '已复制一次性登录链接。') }}
+                        >
+                          复制登录链接
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {notice?.area === 'invite' && <Notice notice={notice} />}
+              </div>
+            </div>
+          </section>
+
+          <section className="dsh-wsa-group">
+            <div className="dsh-wsa-group-head">
+              <h2 className="dsh-wsa-group-title">设备管理</h2>
+              <button type="button" className="dsh-wsa-btn dsh-wsa-btn--subtle dsh-wsa-btn--sm" onClick={reload}>
+                刷新
+              </button>
+            </div>
+            {notice?.area === 'devices' && <Notice notice={notice} />}
+            <div className="dsh-wsa-list">
+              {data.devices.length === 0
+                ? (
+                    <div className="dsh-wsa-row">
+                      <div className="dsh-wsa-row-body">
+                        <div className="dsh-wsa-row-label">暂无可管理的登录设备</div>
+                        <p className="dsh-wsa-row-desc">使用管理员账号登录后，会话会出现在这里。</p>
+                      </div>
+                    </div>
+                  )
+                : data.devices.map(device => (
+                    <div key={device.id} className="dsh-wsa-row">
+                      <div className="dsh-wsa-row-body">
+                        <div className="dsh-wsa-device-title">
+                          <span className="dsh-wsa-row-label">{deviceLabel(device)}</span>
+                          {device.current && <span className="dsh-wsa-tag dsh-wsa-tag--current">当前设备</span>}
+                          <span className={`dsh-wsa-tag ${device.online ? 'dsh-wsa-tag--online' : 'dsh-wsa-tag--offline'}`}>
+                            {device.online ? '在线' : '离线'}
+                          </span>
+                        </div>
+                        <p className="dsh-wsa-row-desc">
+                          {device.current ? '当前浏览器' : '其他设备'} · 最近登录 {formatTime(device.createdAt)} · 到期 {formatTime(device.expiresAt)}
+                        </p>
+                      </div>
+                      <div className="dsh-wsa-row-control">
+                        {!device.current && (
+                          confirmingDevice === device.id
+                            ? (
+                                <span className="dsh-wsa-btn-group">
+                                  <button
+                                    type="button"
+                                    className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
+                                    aria-label={`取消退出 ${deviceLabel(device)}`}
+                                    onClick={() => setConfirmingDevice(undefined)}
+                                  >
+                                    取消
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="dsh-wsa-btn dsh-wsa-btn--danger dsh-wsa-btn--sm"
+                                    aria-label={`确认退出 ${deviceLabel(device)}`}
+                                    disabled={busy !== null}
+                                    onClick={() => { void revokeDevice(device) }}
+                                  >
+                                    确认退出
+                                  </button>
+                                </span>
+                              )
+                            : (
+                                <button
+                                  type="button"
+                                  className="dsh-wsa-btn dsh-wsa-btn--danger-outline dsh-wsa-btn--sm"
+                                  aria-label={`退出 ${deviceLabel(device)} 的登录`}
+                                  disabled={busy !== null}
+                                  onClick={() => setConfirmingDevice(device.id)}
+                                >
+                                  退出登录
+                                </button>
+                              )
+                        )}
+                      </div>
+                    </div>
+                  ))}
+            </div>
+            {!data.currentManaged && (
+              <p className="dsh-wsa-row-hint">
+                当前浏览器的会话不是受管会话（本机免登录或旧版会话）；重新登录后可在此管理或退出本设备。
+              </p>
+            )}
+          </section>
+        </>
+      )}
+    </div>
+  )
+}

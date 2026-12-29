@@ -19,6 +19,9 @@ import { readRestartStatus, RestartCard } from './restart-card.tsx'
 import { startUpdatePrefetch, UpdateCard } from './update-card.tsx'
 import { DshUpgradeCard, startDshUpgradePrefetch } from './dsh-upgrade-card.tsx'
 import { LogsCard } from './logs-card.tsx'
+import { RemoteAccessPanel } from './remote-access-panel.tsx'
+import { registerRemoteConnectionTakeover, type ClientSlotRegistrar } from './remote-connection-slot.ts'
+import { RemoteConnectionTakeover } from './remote-connection-takeover.tsx'
 
 /**
  * Service required before the section can be registered. The settings
@@ -537,9 +540,9 @@ body[data-ds-dark-theme] .dsh-wsa-tab[aria-selected="true"] {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--dsw-alias-state-warning-primary, #d48806);
+  background: var(--dsw-alias-state-warn-primary, #d48806);
   flex-shrink: 0;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 22%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 22%, transparent);
 }
 
 .dsh-wsa-panel {
@@ -585,7 +588,7 @@ body[data-ds-dark-theme] .dsh-wsa-tab[aria-selected="true"] {
 }
 
 .dsh-wsa-list--attention {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 52%, var(--dsw-alias-border-l3, #e5e6eb));
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 52%, var(--dsw-alias-border-l3, #e5e6eb));
 }
 
 .dsh-wsa-row,
@@ -739,28 +742,28 @@ body[data-ds-dark-theme] .dsh-wsa-btn--primary:hover:not(:disabled) {
 
 .dsh-wsa-btn--warn-outline {
   background: transparent;
-  border-color: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 55%, var(--dsw-alias-border-l2, #d0d3d6));
-  color: var(--dsw-alias-state-warning-primary, #d48806);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 55%, var(--dsw-alias-border-l2, #d0d3d6));
+  color: var(--dsw-alias-state-warn-primary, #d48806);
 }
 
 .dsh-wsa-btn--warn-outline:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 10%, transparent);
-  border-color: var(--dsw-alias-state-warning-primary, #d48806);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 10%, transparent);
+  border-color: var(--dsw-alias-state-warn-primary, #d48806);
 }
 
 .dsh-wsa-btn--warn-outline.is-attention {
-  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 12%, transparent);
-  border-color: var(--dsw-alias-state-warning-primary, #d48806);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 18%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 12%, transparent);
+  border-color: var(--dsw-alias-state-warn-primary, #d48806);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 18%, transparent);
 }
 
 .dsh-wsa-btn--warn {
-  background: var(--dsw-alias-state-warning-primary, #d48806);
+  background: var(--dsw-alias-state-warn-primary, #d48806);
   color: #ffffff;
 }
 
 .dsh-wsa-btn--warn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 86%, #000000);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 86%, #000000);
 }
 
 .dsh-wsa-btn--danger-outline {
@@ -1068,9 +1071,9 @@ body[data-ds-dark-theme] .dsh-wsa-btn--primary:hover:not(:disabled) {
 }
 
 .dsh-wsa-notice--warning {
-  color: var(--dsw-alias-state-warning-primary, #d48806);
-  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 10%, var(--dsw-alias-bg-layer-1, #ffffff));
-  border-color: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 30%, transparent);
+  color: var(--dsw-alias-state-warn-primary, #d48806);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 10%, var(--dsw-alias-bg-layer-1, #ffffff));
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 30%, transparent);
 }
 
 .dsh-wsa-notice--info {
@@ -1170,8 +1173,8 @@ body[data-ds-dark-theme] .dsh-wsa-popover {
   gap: 10px;
   padding: 10px 12px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 8%, var(--dsw-alias-bg-layer-2, #f7f8fa));
-  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 28%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 8%, var(--dsw-alias-bg-layer-2, #f7f8fa));
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 28%, transparent);
 }
 
 .dsh-wsa-confirm-text {
@@ -1354,7 +1357,7 @@ body[data-ds-dark-theme] .dsh-wsa-logs-item:hover {
 }
 
 .dsh-wsa-logs-item[data-level="warn"] {
-  border-left-color: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 72%, transparent);
+  border-left-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 72%, transparent);
 }
 
 .dsh-wsa-logs-item[data-level="error"] {
@@ -1390,9 +1393,9 @@ body[data-ds-dark-theme] .dsh-wsa-logs-item:hover {
 }
 
 .dsh-wsa-logs-badge--warn {
-  color: var(--dsw-alias-state-warning-primary, #d48806);
-  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 13%, transparent);
-  border-color: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 28%, transparent);
+  color: var(--dsw-alias-state-warn-primary, #d48806);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 13%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 28%, transparent);
 }
 
 .dsh-wsa-logs-badge--error {
@@ -1407,8 +1410,8 @@ body[data-ds-dark-theme] .dsh-wsa-logs-badge--info {
 }
 
 body[data-ds-dark-theme] .dsh-wsa-logs-badge--warn {
-  color: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 80%, #ffffff);
-  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d48806) 18%, transparent);
+  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 80%, #ffffff);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 18%, transparent);
 }
 
 body[data-ds-dark-theme] .dsh-wsa-logs-badge--error {
@@ -1533,6 +1536,206 @@ body[data-ds-dark-theme] .dsh-wsa-logs-chip {
     right: 24px;
   }
 }
+
+/* 官方“远程连接”设置页由本插件接管：只保留接管说明。 */
+.dsh-wsa-rc-takeover {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 580px;
+  min-height: 240px;
+  padding: 30px 26px;
+  border: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+  border-radius: 12px;
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      color-mix(in srgb, var(--dsw-alias-border-l3, #e5e6eb) 45%, transparent) 0 1px,
+      transparent 1px 12px
+    ),
+    var(--dsw-alias-bg-layer-1, #ffffff);
+  color: var(--dsw-alias-label-primary, #1f2329);
+}
+
+.dsh-wsa-rc-takeover-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d48806) 14%, transparent);
+  color: var(--dsw-alias-state-warn-primary, #d48806);
+}
+
+.dsh-wsa-rc-takeover-body {
+  min-width: 0;
+}
+
+.dsh-wsa-rc-takeover-title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary, #1f2329);
+}
+
+.dsh-wsa-rc-takeover-copy {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--dsw-alias-label-secondary, #4e5969);
+}
+
+.dsh-wsa-rc-takeover-note {
+  margin: 14px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary, #646a73);
+}
+
+.dsh-wsa-access {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.dsh-wsa-code {
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--dsw-alias-bg-layer-2, #f2f3f5);
+  border: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+  color: var(--dsw-alias-label-primary, #1f2329);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.dsh-wsa-access-warning {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-state-warn-primary, #d48806);
+}
+
+.dsh-wsa-invite {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* The QR must stay dark-on-light in both themes so phone cameras can read it. */
+.dsh-wsa-invite-qr {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 214px;
+  height: 214px;
+  box-sizing: border-box;
+  padding: 8px;
+  border: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.dsh-wsa-invite-body {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dsh-wsa-invite-countdown {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary, #4e5969);
+}
+
+.dsh-wsa-invite-countdown strong {
+  color: var(--dsw-alias-label-primary, #1f2329);
+  font-variant-numeric: tabular-nums;
+}
+
+.dsh-wsa-invite-linkrow {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dsh-wsa-invite-link {
+  flex: 1 1 160px;
+  min-width: 0;
+  max-height: 72px;
+  overflow: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--dsw-alias-border-l3, #e5e6eb);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-2, #f2f3f5);
+  color: var(--dsw-alias-label-secondary, #4e5969);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  word-break: break-all;
+}
+
+.dsh-wsa-device-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dsh-wsa-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.dsh-wsa-tag--current {
+  color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #1d39c4) 68%, var(--dsw-alias-label-primary, #1f2329));
+  background: color-mix(in srgb, var(--dsw-alias-state-business-tertiary, #e8eefc) 76%, transparent);
+}
+
+.dsh-wsa-tag--online {
+  color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #237804) 68%, var(--dsw-alias-label-primary, #1f2329));
+  background: color-mix(in srgb, var(--dsw-alias-state-success-tertiary, #e8f7e8) 76%, transparent);
+}
+
+.dsh-wsa-tag--offline {
+  color: var(--dsw-alias-label-tertiary, #646a73);
+  background: var(--dsw-alias-bg-layer-2, #f2f3f5);
+}
+
+@media (max-width: 520px) {
+  .dsh-wsa-invite {
+    flex-direction: column;
+  }
+
+  .dsh-wsa-invite-qr {
+    align-self: center;
+  }
+}
+
 `
 
 /** Idempotently injects or updates the scoped settings stylesheet in `document.head`. */
@@ -1586,8 +1789,8 @@ function Chevron({ up }: { up: boolean }): ReactElement {
   )
 }
 
-type SettingsTabId = 'account' | 'system' | 'logs'
-const TAB_ORDER: readonly SettingsTabId[] = ['account', 'system', 'logs']
+type SettingsTabId = 'account' | 'access' | 'system' | 'logs'
+const TAB_ORDER: readonly SettingsTabId[] = ['account', 'access', 'system', 'logs']
 
 /**
  * GitHub mark for the about card's repository row.
@@ -1662,6 +1865,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
   const [hasDshUpdate, setHasDshUpdate] = useState(false)
   const [activeTab, setActiveTab] = useState<SettingsTabId>('account')
   const accountTabRef = useRef<HTMLButtonElement | null>(null)
+  const accessTabRef = useRef<HTMLButtonElement | null>(null)
   const systemTabRef = useRef<HTMLButtonElement | null>(null)
   const logsTabRef = useRef<HTMLButtonElement | null>(null)
   const flashTimerRef = useRef<number | undefined>(undefined)
@@ -1710,6 +1914,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
     const next = TAB_ORDER[nextIndex]
     setActiveTab(next)
     if (next === 'account') accountTabRef.current?.focus()
+    else if (next === 'access') accessTabRef.current?.focus()
     else if (next === 'system') systemTabRef.current?.focus()
     else logsTabRef.current?.focus()
   }, [activeTab])
@@ -1717,7 +1922,8 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
   const signOut = useCallback(async () => {
     setAuthBusy(true)
     try {
-      await fetch('/api/auth/logout', { method: 'POST' })
+      const res = await fetch('/api/auth/logout', { method: 'POST' })
+      if (!res.ok) throw new Error('logout failed')
       window.location.href = '/login'
     } catch {
       setAuthBusy(false)
@@ -1888,7 +2094,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
     <div className="dsh-wsa-wrap">
       <header className="dsh-wsa-header">
         <h1 className="dsh-wsa-title">远程&amp;认证</h1>
-        <p className="dsh-wsa-subtitle">管理管理员账号、登录保护策略与服务运行状态。</p>
+        <p className="dsh-wsa-subtitle">管理管理员账号、远程访问、登录保护策略与服务运行状态。</p>
       </header>
 
       <div
@@ -1909,6 +2115,19 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
           onClick={() => setActiveTab('account')}
         >
           账号与安全
+        </button>
+        <button
+          ref={accessTabRef}
+          id="dsh-wsa-tab-access"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'access'}
+          aria-controls="dsh-wsa-panel-access"
+          tabIndex={activeTab === 'access' ? 0 : -1}
+          className="dsh-wsa-tab"
+          onClick={() => setActiveTab('access')}
+        >
+          远程访问
         </button>
         <button
           ref={systemTabRef}
@@ -2385,6 +2604,19 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
       </div>
 
       <div
+        id="dsh-wsa-panel-access"
+        role="tabpanel"
+        aria-labelledby="dsh-wsa-tab-access"
+        hidden={activeTab !== 'access'}
+        className="dsh-wsa-panel"
+      >
+        <RemoteAccessPanel
+          active={activeTab === 'access'}
+          registrationPending={needsRegistration}
+        />
+      </div>
+
+      <div
         id="dsh-wsa-panel-system"
         role="tabpanel"
         aria-labelledby="dsh-wsa-tab-system"
@@ -2462,19 +2694,20 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
  * @param ctx - client root context.
  */
 export function apply(ctx: Context): void {
-  interface SectionSlotRegistrar {
-    inject(name: string, supplier: () => unknown): void
-    register(
-      spec: { name: string; id: string; order: number; label: () => string },
-      component: unknown,
-    ): unknown
+  const slots = (ctx as unknown as { slots?: ClientSlotRegistrar }).slots
+  if (slots !== undefined) {
+    slots.inject('settings.section', () => slots.register({
+      name: 'settings.section',
+      id: SECTION_ID,
+      order: 100,
+      label: () => SECTION_LABEL,
+    }, AuthSection))
+    registerRemoteConnectionTakeover(slots, RemoteConnectionTakeover, (slot, error) => {
+      console.warn(`[dsh-web-startup-auth] 官方“远程连接”接管注册失败（${slot}）：`, error)
+    })
   }
-  const slots = (ctx as unknown as { slots?: SectionSlotRegistrar }).slots
-  slots?.inject('settings.section', () => slots.register({
-    name: 'settings.section',
-    id: SECTION_ID,
-    order: 100,
-    label: () => SECTION_LABEL,
-  }, AuthSection))
   installAuthNavIcon()
+  // The takeover panel can be the first settings view a browser ever opens,
+  // so its stylesheet must not depend on AuthSection having mounted.
+  ensureSettingsStyles()
 }

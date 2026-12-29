@@ -1,6 +1,6 @@
 # 设置面板「远程&认证」标签页（前端插件 + UI 行为）
 
-> 覆盖：前端插件机制在本项目的落地、slot 注册、导航图标 DOM 替换、分段子标签页布局与 `<style>` 注入、暗黑模式 token、后端读的预取与未知态闸门、账号四态、插件升级区块（含 `NEW` 挂牌）、DSH 本体升级卡片（后台 worker 握手、重连轮询与终态横幅）、服务控制区块、页底插件信息条（版本/仓库）。通用前端插件知识见 `dsh-plugin-basics.md`。
+> 覆盖：前端插件机制在本项目的落地、slot 注册、官方「远程连接」入口接管、导航图标 DOM 替换、分段子标签页布局与 `<style>` 注入、暗黑模式 token、后端读的预取与未知态闸门、账号四态、插件升级区块（含 `NEW` 挂牌）、DSH 本体升级卡片（后台 worker 握手、重连轮询与终态横幅）、服务控制区块、日志子标签、页底插件信息条（版本/仓库）。`远程访问` 子标签的会话账本/邀请细节见 `remote-access.md`。通用前端插件知识见 `dsh-plugin-basics.md`。
 
 ## 机制总览
 
@@ -15,6 +15,23 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 - 前端插件：单层插件 `inject: ['slots']`（等 slots 服务就绪）直接注册「远程&认证」标签页；标签页调 `/api/auth/*`、`/api/plugin-update/*`、`/api/dsh-upgrade/*`、`/api/remote/restart*`、`/api/remote/stop` 与 `/api/remote/logs` 走普通 `fetch`，不走 connection RPC。**镜像/持久化侧无需本插件处理**（远程 mirror host 化由 tapIndex 的 `__DSH_TRANSPORT__.ownsHost` hook 承担，见 `native-auth-bridge.md`「浏览器端 scope gate」）。
 - **0.1.2 客户端类型变化**：`@deepseek-ai/dsh-client-runtime` 包（旧 `ClientContext` 来源）已被上游删除，客户端插件直接 `import type { Context } from '@deepseek-ai/cordis'`（cordis 代理在运行时按服务名取属性）；`slots`/`settingsScope` 等 Context 成员的类型合并由消费方的 assembly 包提供，本插件用**窄结构断言**读取（见 `src/client/index.tsx` 注释）而不声明 merge，避免依赖未安装的类型包。
 - 改了 `cordis.patch.yml` 或前端插件后**必须重启 `dsh web`**（patch 按包名缓存、不热加载）。
+
+## 官方「远程连接」入口接管（dsh 0.3.0+，2026-12-29）
+
+DSH 0.3.0+ 自带 `@deepseek-ai/dsh-client-remote-connection`：它在 `settings.section` 注册 id `remote-connection`、order 25 的「远程连接」入口，并声明 `settings.remoteConnection.content`（single、root scope）和 `settings.remoteConnection.extensions`（list、root scope）两个子槽。官方默认面板以 priority 0 注册在 content 槽；设备管理卡片是 extensions 槽里 id `devices`、order 0 的列表项（priority 默认 0）。
+
+本插件不集成官方那套远程登录（关键在于官方使用自己的 Remote cookie），而是用官方公开的替换/遮蔽点把入口接管：
+
+- `src/client/remote-connection-slot.ts` 的 `registerRemoteConnectionTakeover(slots, component)` 在 `apply()` 里调用，分别 `slots.inject` 两个槽，等槽声明出现后：content 槽以 **priority -1**（低于官方默认 0）注册替换组件；extensions 槽以 `id: 'devices'`、priority -1 注册一个返回 `null` 的组件，占用官方设备管理项所在的**列表单元**。ui-slots 的列表槽按 id 分单元、各单元取 priority 最低的活项，因此只遮蔽官方 `devices` 这一项，其他插件注册在 extensions 的扩展卡片照常显示（0.3.0-rc.5 / 0.4.0-rc.1 的 `SlotCore.entriesOfSlot` 与 `register` 均如此）。官方导航项由官方插件保留；不装官方插件、`dshDesktop` 下官方 `apply` 提前返回、旧 DSH 无此槽时，这两个 `inject` 回调根本不会运行。
+- 替换 content 而不是在 extensions 追加“蒙版”：extensions 只在官方默认面板之后追加，默认面板仍会挂载并请求访问地址/配对状态；替换 content 才让官方默认面板不渲染，同时符合官方 README 写明的替换方式。官方 section owner 组件的 `visit()` 钩子仍会由官方组件执行（视其状态可能读一次官方登录链接）；被遮蔽的 `devices` 项不再挂载，第三方扩展仍挂载。
+- 替换组件 `src/client/remote-connection-takeover.tsx` 只渲染说明，不访问 DOM。文案声明官方入口停用，指向「远程&认证 → 远程访问」使用本插件提供的一次性二维码/登录链接与设备管理，并如实注明官方配对申请尚未迁移（不声称已提供配对）。
+- 注册失败会被 helper 的 `try/catch` 隔离并经 `console.warn` 报告，不会把已注册的「远程&认证」settings.section 一并拖垮。
+- `ensureSettingsStyles()` 现在也在 `apply()` 里调用（`AuthSection` 挂载时的调用保留，幂等），因为浏览器可能首次点开的正是官方「远程连接」页，不能依赖「远程&认证」页先挂载。样式仍是同一个 `<style id="dsh-wsa-settings-styles">`。
+- 单测 `tests/remote-connection-takeover.spec.ts` 钉住：两个注入槽名、priority -1、`devices` 单元遮蔽只注册 `id: 'devices'`、`content` 注册在 `slots.inject` 回调触发后才发生，以及某个注册被拒时不抛出且另一项继续。真实浏览器（0.4.0-rc.1）实测官方页只显示接管面板、设备管理不出现、切回「远程&认证」正常。
+
+**当前边界**：官方入口仍由接管页面停用；本插件已在「远程&认证 → 远程访问」提供访问地址、一次性二维码/登录链接、设备目录/按设备退登与会话账本（见 `remote-access.md`）。**尚未**覆盖官方配对申请与 owner 审批、多语言 UI、按浏览器配置指纹合并设备，也不照搬进程级启动 token 登录链接。官方 Host 插件本身仍在运行：`/?login=qr` → 302 `/login`，`/?token=` 不建立我们的会话；官方 `pairing/*` 是 anonymous handler 路由，按 #62 本插件包装层会原样放行（`GET /pairing/client.js` 200、`POST /pairing/status` 可被调用），但官方匿名根页面被我们的登录墙取代、官方设置页被接管面板取代，正常用户无法从界面完成官方配对流程（owner 直接调官方 RPC 的边角路径不在本插件的 UI 覆盖内）。
+
+**观察哨**：升级 dsh 后先用浏览器打开官方「远程连接」页复核：若接管面板消失，检查上游 `dsh-client-remote-connection` 的 content 槽名/默认 priority；若设备管理重新出现，检查其 devices 扩展的 id、extensions 槽名与 ui-slots 的列表单元遮蔽语义；若第三方扩展也不见了，检查我们是否误注册了其它 id 或优先级。官方导航入口消失则检查其 `settings.section` id/order。槽名、priority 与 `devices` id 由单测钉死，实际界面由浏览器实测。
 
 ## 翻转开关后必须重读 status（浏览器实测 2026-09-15）
 
@@ -32,7 +49,7 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 
 **② 未知态不用默认值充数**：policy/session-max-age/challenge-policy 的 state 类型是 `boolean | undefined` / `number | undefined`，**`undefined` = 没读到**：开关此时 `disabled` + 半透明 + 文案「正在读取登录要求…」/「正在读取设置…」，档位显示「正在读取…」。**绝不能拿 `useState` 的默认值（`false` / 14 天）当渲染值**——那会让「实际已打开」的开关显示成关闭（用户实测反馈；本地复现：开关先 OFF 117ms 再 ON，实机则是十几秒），status 侧同理只走 `statusUnknown` / `failed` 两态，服务控制卡（`src/client/restart-card.tsx`）同样不假定可重启或可停止（未知态显示「正在读取服务状态…」、失败态显示「无法读取服务状态，请重试。」+「重试」按钮，两种状态下重启与停止按钮均禁用）。about 不是状态判定而是静态元数据：读不到（或读失败）时**整张插件信息卡不渲染**，而不是显示一个服务端可能没在跑的版本号——它没有「未知」的单独文案，因为缺的只是展示，不影响任何操作。
 
-**③ 新增读照抄这套模式**：任何新读（如拼图验证开关、插件信息）都必须是「模块顶层 `startPrefetch` + 首次挂载 `useState` 惰性消费 + 重挂载/刷新重新发请求」，不要退回挂载时请求。
+**③ 新增读照抄这套模式**：任何在设置面板打开时就要显示的读（如拼图验证开关、插件信息）都必须是「模块顶层 `startPrefetch` + 首次挂载 `useState` 惰性消费 + 重挂载/刷新重新发请求」，不要退回挂载时请求。只在用户切入某个子标签时才需要的读（日志、远程访问）按需请求，不占启动预算。
 
 **观察哨**：预取依赖「client bundle 被加载时即执行模块体」（tsdown 的 `__ModuleLoader__.load` 语义）——上游若改成惰性/按需执行 client bundle，预取会退化成挂载时请求（功能不受影响，只是等待回来）。
 
@@ -78,7 +95,7 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 
 ## 日志子标签（`src/client/logs-card.tsx` + `src/client/logs-store.ts`）
 
-在「远程&认证」设置页内与「账号与安全」「更新与服务」并列为第 3 个子标签「日志」，消费后端 `GET /api/remote/logs`（见 `auth-mechanics.md`「结构化事件日志」）。
+在「远程&认证」设置页内与「账号与安全」「远程访问」「更新与服务」并列为第 4 个子标签「日志」，消费后端 `GET /api/remote/logs`（见 `auth-mechanics.md`「结构化事件日志」）。
 
 - **按需加载**：首次切入「日志」子标签时才发起请求（不在模块顶层预取，避免打开设置页时产生非必要查询）。
 - **筛选与分页**：支持级别（信息/警告/错误）+ 来源（认证/策略/服务/更新/轮转）+ 时间范围（全部/近 1 小时/近 24 小时/近 7 天/近 30 天/自定义）组合筛选、手动刷新与「加载更多」（对应 `level`/`source`/`since`/`until`/`limit` 1..500/`offset` 0..5000）。
@@ -106,13 +123,13 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 
 标签页采用**分段子标签页（Segmented Tabs）**布局（`max-width: 580px`）：
 
-- 简洁页头 + 水平分段控制器（`role="tablist"`，支持 `ArrowLeft` / `ArrowRight` / `Home` / `End` 切换）：**账号与安全** / **更新与服务** / **日志**。三个 `tabpanel` 均通过 `hidden` 常驻挂载（`LogsCard` 仅首次切入时按需发请求），确保打开面板即可消费预取、在「更新与服务」旁立即显示 **`NEW` 挂牌**（有可用更新时）与琥珀色圆点（待重启时），且切换标签不丢失展开状态、已加载日志或重复发请求。
+- 简洁页头 + 水平分段控制器（`role="tablist"`，支持 `ArrowLeft` / `ArrowRight` / `Home` / `End` 切换）：**账号与安全** / **远程访问** / **更新与服务** / **日志**。四个 `tabpanel` 均通过 `hidden` 常驻挂载（`LogsCard` 与 `RemoteAccessPanel` 仅首次切入时按需发请求；后者仅在活动时每 5 秒轮询），确保打开面板即可消费预取、在「更新与服务」旁立即显示 **`NEW` 挂牌**（有可用更新时）与琥珀色圆点（待重启时），且切换标签不丢失展开状态、邀请码状态、已加载日志或重复发请求。
 - 「账号与安全」使用低嵌套平面行布局（左文案 / 右控件），分为「账号」（身份与退出确认气泡、行内展开修改用户名/修改密码）与「认证策略」（本机登录校验、登录拼图验证、会话有效期）。
 - 「更新与服务」整合 `<UpdateCard>`、`<DshUpgradeCard>` 与 `<RestartCard>`，区分可逆操作（「重启 dsh web」，警示描边）与危险操作（「停止 dsh web」/「退出登录」，红色描边）；DSH 升级确认与恢复期间整个标签页拿 busy 锁。
 - 「日志」渲染 `<LogsCard>`，展示本插件结构化事件日志并提供级别/来源/时间范围组合筛选、刷新与「加载更多」。
 - 样式通过 `ensureSettingsStyles()` 幂等注入 `<style id="dsh-wsa-settings-styles">`（全部类名前缀 `.dsh-wsa-`，无外部 CSS 文件），提供 `:hover` / `:active` / `:focus-visible` 与过渡反馈。
 
-标签页样式**不硬编码颜色**，全部走 shell 主题 token——`--dsw-alias-*` / `--dsw-specific-*`（定义于 ui-theme 的 `styles/design-platform.css`，随 `body[data-ds-dark-theme]` 明暗翻转；字面量仅作无主题组合时的浅色回退）。用到的 token：`bg-layer-1`（卡片/激活标签）/ `bg-layer-2`（分段控制器底槽、确认气泡、行内表单与发布说明框）/ `bg-overlay`（开关关闭态）/ `border-l2`/`border-l3`/`label-primary`/`label-secondary`/`label-tertiary`/`button-info-fill`（品牌蓝、开关开启态、`NEW` 挂牌）/ `alias-link`（发布说明与仓库链接）/ `state-error-primary`/`state-success-primary`/`state-warning-primary`（升级待重启联动与重启警示按钮）/ `specific-input-major`（输入框与下拉框），配合 `color-mix()` 派生柔和语义底色与悬停态。
+标签页样式**不硬编码颜色**，全部走 shell 主题 token——`--dsw-alias-*` / `--dsw-specific-*`（定义于 ui-theme 的 `styles/design-platform.css`，随 `body[data-ds-dark-theme]` 明暗翻转；字面量仅作无主题组合时的浅色回退）。用到的 token：`bg-layer-1`（卡片/激活标签）/ `bg-layer-2`（分段控制器底槽、确认气泡、行内表单与发布说明框）/ `bg-overlay`（开关关闭态）/ `border-l2`/`border-l3`/`label-primary`/`label-secondary`/`label-tertiary`/`button-info-fill`（品牌蓝、开关开启态、`NEW` 挂牌）/ `alias-link`（发布说明与仓库链接）/ `state-error-primary`/`state-success-primary`/`state-warn-primary`（升级待重启联动与重启警示按钮）/ `specific-input-major`（输入框与下拉框），配合 `color-mix()` 派生柔和语义底色与悬停态。
 
 **观察哨**：上游若改名/删除这些 token 或把 token 挪进 shadow DOM（继承断掉则回退生效、暗色失效），需跟着调；验证方式可参照 ui-theme 的 token 表在静态 harness 里渲染 `AuthSection` 对比明暗两态。
 

@@ -231,6 +231,18 @@ async function callEndpoint(routes: WebRoute[], path: string, body: unknown, ip:
   return captured
 }
 
+function sessionCookieHeader(captured: CapturedResponse): string {
+  const header = captured.setCookies?.find((value) => value.startsWith('dsh_sid='))
+  if (header === undefined) throw new Error('no dsh_sid cookie in response')
+  return header.split(';')[0] ?? ''
+}
+
+async function callRoute(routes: WebRoute[], path: string, request: IncomingMessage): Promise<CapturedResponse> {
+  const { captured, res } = jsonResponseCapture()
+  await findRoute(routes, path).handler(request, res)
+  return captured
+}
+
 // ── username normalization (issue #14) ───────────────────────────────────────
 
 describe('normalizeUsername', () => {
@@ -2721,5 +2733,474 @@ describe('session max age', () => {
     expect(sessionCookieHeader).toBeDefined()
     // 3 days = 259200 seconds.
     expect(sessionCookieHeader).toContain('Max-Age=259200')
+  })
+})
+
+describe('remote access sessions and devices', () => {
+  const host = 'dsh.example.com:3080'
+
+  it('issues a ledger-backed session and lists it as the current device', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes, auth } = fakeWebAuthContext('0.0.0.0')
+    const ip = '192.0.2.120'
+    const loginRequest = jsonRequest('POST', {
+      username: 'admin',
+      password: 'supersecret1',
+    }, ip)
+    loginRequest.headers['user-agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0'
+    const loginCapture = jsonResponseCapture()
+    await findRoute(routes, '/api/auth/login').handler(loginRequest, loginCapture.res)
+    const login = loginCapture.captured
+    expect(login.statusCode).toBe(200)
+    const cookie = sessionCookieHeader(login)
+    expect(cookie.startsWith('dsh_sid=')).toBe(true)
+    expect(auth.authenticate(httpRequest({ host, ip, cookie }))).toBe(true)
+
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({
+      host,
+      ip,
+      cookie,
+      url: '/api/remote/access',
+    }))
+    expect(access.statusCode).toBe(200)
+    const body = JSON.parse(access.body) as {
+      currentManaged: boolean
+      inviteTtlMs: number
+      devices: Array<{ id: string; current: boolean; online: boolean; browser?: string; platform?: string }>
+    }
+    expect(body.currentManaged).toBe(true)
+    expect(body.inviteTtlMs).toBe(120000)
+    expect(body.devices).toHaveLength(1)
+    expect(body.devices[0]).toMatchObject({
+      current: true,
+      online: false,
+      browser: 'Microsoft Edge',
+      platform: 'Windows',
+    })
+  })
+
+  it('revokes the managed session on logout', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes, auth } = fakeWebAuthContext('0.0.0.0')
+    const ip = '192.0.2.121'
+    const login = await callEndpoint(routes, '/api/auth/login', {
+      username: 'admin',
+      password: 'supersecret1',
+    }, ip)
+    const cookie = sessionCookieHeader(login)
+
+    const logout = await callRoute(routes, '/api/auth/logout', httpRequest({
+      method: 'POST',
+      host,
+      ip,
+      cookie,
+    }))
+    expect(logout.statusCode).toBe(200)
+    expect(auth.authenticate(httpRequest({ host, ip, cookie }))).toBe(false)
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({
+      host,
+      ip,
+      cookie,
+      url: '/api/remote/access',
+    }))
+    expect(access.statusCode).toBe(401)
+  })
+
+  it('revokes another device without ending the current one', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes, auth } = fakeWebAuthContext('0.0.0.0')
+    const ipA = '192.0.2.122'
+    const ipB = '192.0.2.123'
+    const loginA = await callEndpoint(routes, '/api/auth/login', {
+      username: 'admin',
+      password: 'supersecret1',
+    }, ipA)
+    const loginB = await callEndpoint(routes, '/api/auth/login', {
+      username: 'admin',
+      password: 'supersecret1',
+    }, ipB)
+    const cookieA = sessionCookieHeader(loginA)
+    const cookieB = sessionCookieHeader(loginB)
+
+    const accessBefore = await callRoute(routes, '/api/remote/access', httpRequest({
+      host,
+      ip: ipA,
+      cookie: cookieA,
+      url: '/api/remote/access',
+    }))
+    const before = JSON.parse(accessBefore.body) as {
+      devices: Array<{ id: string; current: boolean }>
+    }
+    expect(before.devices).toHaveLength(2)
+    const other = before.devices.find(device => !device.current)
+    expect(other).toBeDefined()
+
+    const revoke = await callRoute(routes, '/api/remote/devices/revoke', jsonRequest('POST', {
+      id: other?.id,
+    }, { host, ip: ipA, cookie: cookieA }))
+    expect(revoke.statusCode).toBe(200)
+    expect(auth.authenticate(httpRequest({ host, ip: ipB, cookie: cookieB }))).toBe(false)
+    expect(auth.authenticate(httpRequest({ host, ip: ipA, cookie: cookieA }))).toBe(true)
+  })
+
+  it('redeems a one-time login invitation exactly once', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes, auth } = fakeWebAuthContext('0.0.0.0')
+    const ip = '192.0.2.124'
+    const login = await callEndpoint(routes, '/api/auth/login', {
+      username: 'admin',
+      password: 'supersecret1',
+    }, ip)
+    const cookie = sessionCookieHeader(login)
+
+    const create = await callRoute(routes, '/api/remote/invite', jsonRequest('POST', {}, {
+      host,
+      ip,
+      cookie,
+    }))
+    expect(create.statusCode).toBe(200)
+    const invite = JSON.parse(create.body) as { token: string; ttlMs: number }
+    expect(invite.token).toMatch(/^[A-Za-z0-9_-]{40,}$/)
+    expect(invite.ttlMs).toBe(120000)
+
+    const invitedIp = '192.0.2.125'
+    const redeem = await callRoute(routes, '/api/auth/invite/redeem', jsonRequest('POST', {
+      token: invite.token,
+    }, { host, ip: invitedIp }))
+    expect(redeem.statusCode).toBe(200)
+    const invited = sessionCookieHeader(redeem)
+    expect(auth.authenticate(httpRequest({ host, ip: invitedIp, cookie: invited }))).toBe(true)
+
+    const replay = await callRoute(routes, '/api/auth/invite/redeem', jsonRequest('POST', {
+      token: invite.token,
+    }, { host, ip: '192.0.2.126' }))
+    expect(replay.statusCode).toBe(401)
+  })
+
+  it('keeps the remote access routes behind the session wall', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes } = fakeWebAuthContext('0.0.0.0')
+    const ip = '192.0.2.127'
+    const invite = await callRoute(routes, '/api/remote/invite', jsonRequest('POST', {}, { host, ip }))
+    expect(invite.statusCode).toBe(401)
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({
+      host,
+      ip,
+      url: '/api/remote/access',
+    }))
+    expect(access.statusCode).toBe(401)
+  })
+
+  it('closes an active WebSocket when another device is revoked', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes, webServer } = fakeWebAuthContext('0.0.0.0')
+    const ipA = '192.0.2.128'
+    const ipB = '192.0.2.129'
+    const loginA = await callEndpoint(routes, '/api/auth/login', {
+      username: 'admin',
+      password: 'supersecret1',
+    }, ipA)
+    const loginB = await callEndpoint(routes, '/api/auth/login', {
+      username: 'admin',
+      password: 'supersecret1',
+    }, ipB)
+    const cookieA = sessionCookieHeader(loginA)
+    const cookieB = sessionCookieHeader(loginB)
+
+    webServer.registerUpgrade({
+      path: '/api/session-test.mux',
+      handler: () => {},
+    })
+    let closed = false
+    let closeListener: (() => void) | undefined
+    const socket = {
+      once: (event: string, listener: () => void) => {
+        if (event === 'close') closeListener = listener
+        return socket
+      },
+      destroy: () => {
+        closed = true
+        closeListener?.()
+      },
+    } as unknown as Duplex
+    webServer.upgrades.get('/api/session-test.mux')!.handler(
+      httpRequest({ host, ip: ipB, cookie: cookieB }),
+      socket,
+      Buffer.alloc(0),
+    )
+
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({
+      host,
+      ip: ipA,
+      cookie: cookieA,
+      url: '/api/remote/access',
+    }))
+    const before = JSON.parse(access.body) as {
+      devices: Array<{ id: string; current: boolean; online: boolean }>
+    }
+    const target = before.devices.find(device => !device.current)
+    expect(target?.online).toBe(true)
+
+    const revoke = await callRoute(routes, '/api/remote/devices/revoke', jsonRequest('POST', {
+      id: target?.id,
+    }, { host, ip: ipA, cookie: cookieA }))
+    expect(revoke.statusCode).toBe(200)
+    expect(closed).toBe(true)
+  })
+
+  it('rejects non-JSON and cross-site mutations on the remote access routes', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes } = fakeWebAuthContext('0.0.0.0')
+    const ip = '192.0.2.130'
+    const login = await callEndpoint(routes, '/api/auth/login', {
+      username: 'admin',
+      password: 'supersecret1',
+    }, ip)
+    const cookie = sessionCookieHeader(login)
+
+    const nonJson = await callRoute(routes, '/api/remote/invite', httpRequest({
+      method: 'POST',
+      host,
+      ip,
+      cookie,
+      url: '/api/remote/invite',
+      headers: { 'content-type': 'text/plain' },
+    }))
+    expect(nonJson.statusCode).toBe(415)
+
+    const crossSite = await callRoute(routes, '/api/remote/invite', httpRequest({
+      method: 'POST',
+      host,
+      ip,
+      cookie,
+      url: '/api/remote/invite',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'https://evil.example',
+        'sec-fetch-site': 'cross-site',
+      },
+    }))
+    expect(crossSite.statusCode).toBe(403)
+  })
+
+  it('accepts legacy cookies but keeps them outside device management', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes, auth } = fakeWebAuthContext('0.0.0.0')
+    const ip = '192.0.2.131'
+    const cookie = sessionCookie('admin')
+    expect(auth.authenticate(httpRequest({ host, ip, cookie }))).toBe(true)
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({
+      host,
+      ip,
+      cookie,
+      url: '/api/remote/access',
+    }))
+    expect(access.statusCode).toBe(200)
+    const body = JSON.parse(access.body) as { currentManaged: boolean; devices: unknown[] }
+    expect(body.currentManaged).toBe(false)
+    expect(body.devices).toEqual([])
+  })
+
+  it('rejects a signed cookie whose session id is missing from the ledger', () => {
+    registerCredentials('admin', 'supersecret1')
+    const { auth } = fakeWebAuthContext('0.0.0.0')
+    const exp = Math.floor(Date.now() / 1000) + 3600
+    const payload = JSON.stringify({ u: 'admin', e: exp, s: 'x'.repeat(43) })
+    const signature = signSession(payload)
+    expect(signature).toBeDefined()
+    const cookie = `dsh_sid=${Buffer.from(payload, 'utf8').toString('base64url')}.${signature}`
+    expect(auth.authenticate(httpRequest({ host, ip: '192.0.2.132', cookie }))).toBe(false)
+  })
+
+  it('cancels a pending invitation when the password changes', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes, auth } = fakeWebAuthContext('0.0.0.0')
+    const ip = '192.0.2.133'
+    const login = await callEndpoint(routes, '/api/auth/login', {
+      username: 'admin',
+      password: 'supersecret1',
+    }, ip)
+    const cookie = sessionCookieHeader(login)
+    const create = await callRoute(routes, '/api/remote/invite', jsonRequest('POST', {}, { host, ip, cookie }))
+    const invite = JSON.parse(create.body) as { token: string }
+
+    const change = await callRoute(routes, '/api/auth/change-password', jsonRequest('POST', {
+      oldPassword: 'supersecret1',
+      newPassword: 'newsecret1',
+    }, { host, ip, cookie }))
+    expect(change.statusCode).toBe(200)
+    expect(auth.authenticate(httpRequest({ host, ip, cookie }))).toBe(false)
+    expect(auth.authenticate(httpRequest({ host, ip, cookie: sessionCookieHeader(change) }))).toBe(true)
+
+    const redeem = await callRoute(routes, '/api/auth/invite/redeem', jsonRequest('POST', {
+      token: invite.token,
+    }, { host, ip: '192.0.2.134' }))
+    expect(redeem.statusCode).toBe(401)
+  })
+
+  it('closes live sockets and cancels invitations when the secret rotates outside a request', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes, webServer, auth } = fakeWebAuthContext('0.0.0.0')
+    const ip = '192.0.2.135'
+    const login = await callEndpoint(routes, '/api/auth/login', {
+      username: 'admin',
+      password: 'supersecret1',
+    }, ip)
+    const cookie = sessionCookieHeader(login)
+    const create = await callRoute(routes, '/api/remote/invite', jsonRequest('POST', {}, { host, ip, cookie }))
+    const invite = JSON.parse(create.body) as { token: string }
+
+    webServer.registerUpgrade({ path: '/api/rotation-test.mux', handler: () => {} })
+    let closed = false
+    let closeListener: (() => void) | undefined
+    const socket = {
+      once: (event: string, listener: () => void) => {
+        if (event === 'close') closeListener = listener
+        return socket
+      },
+      destroy: () => {
+        closed = true
+        closeListener?.()
+      },
+    } as unknown as Duplex
+    webServer.upgrades.get('/api/rotation-test.mux')!.handler(
+      httpRequest({ host, ip, cookie }),
+      socket,
+      Buffer.alloc(0),
+    )
+    expect(closed).toBe(false)
+
+    // Simulate the CLI `auth-reset`: credentials rotate while this process is
+    // still running. The next ledger sync must clean up in-process state.
+    changePassword('supersecret1', 'newsecret1')
+    const relogin = await callEndpoint(routes, '/api/auth/login', {
+      username: 'admin',
+      password: 'newsecret1',
+    }, ip)
+    expect(relogin.statusCode).toBe(200)
+    expect(closed).toBe(true)
+    expect(auth.authenticate(httpRequest({ host, ip, cookie }))).toBe(false)
+    expect(auth.authenticate(httpRequest({ host, ip, cookie: sessionCookieHeader(relogin) }))).toBe(true)
+
+    const redeem = await callRoute(routes, '/api/auth/invite/redeem', jsonRequest('POST', {
+      token: invite.token,
+    }, { host, ip: '192.0.2.136' }))
+    expect(redeem.statusCode).toBe(401)
+  })
+
+  it('rejects a pending invitation after an external secret rotation', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes, auth } = fakeWebAuthContext('0.0.0.0')
+    const ip = '192.0.2.137'
+    const login = await callEndpoint(routes, '/api/auth/login', {
+      username: 'admin',
+      password: 'supersecret1',
+    }, ip)
+    const cookie = sessionCookieHeader(login)
+    const create = await callRoute(routes, '/api/remote/invite', jsonRequest('POST', {}, { host, ip, cookie }))
+    const invite = JSON.parse(create.body) as { token: string }
+
+    // A separate CLI process rotates the credentials; this process has not
+    // synchronised its ledger yet when the invitation is presented.
+    changePassword('supersecret1', 'newsecret1')
+
+    const redeem = await callRoute(routes, '/api/auth/invite/redeem', jsonRequest('POST', {
+      token: invite.token,
+    }, { host, ip: '192.0.2.138' }))
+    expect(redeem.statusCode).toBe(401)
+    expect(redeem.setCookies).toBeUndefined()
+    expect(auth.authenticate(httpRequest({ host, ip, cookie }))).toBe(false)
+  })
+
+  it('returns 500 and keeps the session when logout cannot persist the revocation', async () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return
+    registerCredentials('admin', 'supersecret1')
+    const { routes, auth } = fakeWebAuthContext('0.0.0.0')
+    const ip = '192.0.2.140'
+    const login = await callEndpoint(routes, '/api/auth/login', {
+      username: 'admin',
+      password: 'supersecret1',
+    }, ip)
+    const cookie = sessionCookieHeader(login)
+    const originalMode = statSync(authDir).mode & 0o777
+    try {
+      chmodSync(authDir, 0o500)
+      const logout = await callRoute(routes, '/api/auth/logout', httpRequest({
+        method: 'POST',
+        host,
+        ip,
+        cookie,
+      }))
+      expect(logout.statusCode).toBe(500)
+      expect(logout.setCookies).toBeUndefined()
+      expect(auth.authenticate(httpRequest({ host, ip, cookie }))).toBe(true)
+    } finally {
+      chmodSync(authDir, originalMode)
+    }
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({
+      host,
+      ip,
+      cookie,
+      url: '/api/remote/access',
+    }))
+    expect(access.statusCode).toBe(200)
+    const listed = JSON.parse(access.body) as { devices: unknown[] }
+    expect(listed.devices).toHaveLength(1)
+    const retry = await callRoute(routes, '/api/auth/logout', httpRequest({
+      method: 'POST',
+      host,
+      ip,
+      cookie,
+    }))
+    expect(retry.statusCode).toBe(200)
+    expect(auth.authenticate(httpRequest({ host, ip, cookie }))).toBe(false)
+  })
+
+  it('returns 500 and keeps the target session when a device revocation cannot be persisted', async () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return
+    registerCredentials('admin', 'supersecret1')
+    const { routes, auth } = fakeWebAuthContext('0.0.0.0')
+    const ipA = '192.0.2.141'
+    const ipB = '192.0.2.142'
+    const loginA = await callEndpoint(routes, '/api/auth/login', {
+      username: 'admin',
+      password: 'supersecret1',
+    }, ipA)
+    const loginB = await callEndpoint(routes, '/api/auth/login', {
+      username: 'admin',
+      password: 'supersecret1',
+    }, ipB)
+    const cookieA = sessionCookieHeader(loginA)
+    const cookieB = sessionCookieHeader(loginB)
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({
+      host,
+      ip: ipA,
+      cookie: cookieA,
+      url: '/api/remote/access',
+    }))
+    const before = JSON.parse(access.body) as {
+      devices: Array<{ id: string; current: boolean }>
+    }
+    const target = before.devices.find(device => !device.current)
+    expect(target).toBeDefined()
+    const originalMode = statSync(authDir).mode & 0o777
+    try {
+      chmodSync(authDir, 0o500)
+      const revoke = await callRoute(routes, '/api/remote/devices/revoke', jsonRequest('POST', {
+        id: target?.id,
+      }, { host, ip: ipA, cookie: cookieA }))
+      expect(revoke.statusCode).toBe(500)
+      expect(auth.authenticate(httpRequest({ host, ip: ipB, cookie: cookieB }))).toBe(true)
+    } finally {
+      chmodSync(authDir, originalMode)
+    }
+    const after = await callRoute(routes, '/api/remote/access', httpRequest({
+      host,
+      ip: ipA,
+      cookie: cookieA,
+      url: '/api/remote/access',
+    }))
+    const listed = JSON.parse(after.body) as { devices: Array<{ id: string }> }
+    expect(listed.devices.map(device => device.id)).toContain(target?.id)
   })
 })

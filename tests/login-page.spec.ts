@@ -130,3 +130,33 @@ describe('login page slider puzzle', () => {
     expect(LOGIN_PAGE_HTML).toContain('var sliderEnabled = false')
   })
 })
+
+describe('login page one-time invitation', () => {
+  it('reads the token from the fragment and removes it only once the outcome is known', () => {
+    expect(LOGIN_PAGE_HTML).toContain("inviteHash.indexOf('#invite=') === 0")
+    expect(LOGIN_PAGE_HTML).toContain('decodeURIComponent(inviteHash.slice(8))')
+    expect(LOGIN_PAGE_HTML).toContain('window.history.replaceState(null, \'\', window.location.pathname + window.location.search)')
+    expect(LOGIN_PAGE_HTML).toContain('if (res.status !== 429 && res.status < 500) clearInviteHash()')
+  })
+
+  it('reloads when a fresh invite arrives through a hash-only navigation', () => {
+    expect(LOGIN_PAGE_HTML).toContain("window.addEventListener('hashchange'")
+    expect(LOGIN_PAGE_HTML).toContain('window.location.reload()')
+  })
+
+  it('exchanges the token with a same-origin JSON POST, never as a query parameter', () => {
+    expect(LOGIN_PAGE_HTML).toContain("fetch('/api/auth/invite/redeem'")
+    expect(LOGIN_PAGE_HTML).toContain("body: JSON.stringify({ token: token })")
+  })
+
+  it('redeems only after status confirms the visitor is not an existing admin', () => {
+    expect(LOGIN_PAGE_HTML).toContain('if (inviteToken !== \'\' && data.registered)')
+    expect(LOGIN_PAGE_HTML).toContain('redeemInvite(pendingInvite)')
+  })
+
+  it('keeps the password form usable when the invitation cannot be redeemed', () => {
+    expect(LOGIN_PAGE_HTML).toContain("subtitle.textContent = '请登录以继续'")
+    expect(LOGIN_PAGE_HTML).toContain('submitBtn.disabled = false')
+    expect(LOGIN_PAGE_HTML).toContain("setError((data && data.error) || '一次性登录邀请无效或已过期，请重新生成。')")
+  })
+})

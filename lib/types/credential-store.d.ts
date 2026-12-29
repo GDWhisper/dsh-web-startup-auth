@@ -20,6 +20,17 @@ export declare const MIN_PASSWORD_LENGTH = 8;
 export declare function normalizeUsername(raw: string): string;
 /** The persisted credential file (overridable via DSH_WEB_AUTH_FILE for tests). */
 declare function credentialFile(): string;
+/**
+ * Path of a sibling state file next to the credential file.
+ *
+ * Keeps test overrides (`DSH_WEB_AUTH_FILE`) and multiple profiles from
+ * sharing a global ledger in `$DSH_HOME`: `web-auth.json` yields
+ * `web-auth-sessions.json`, a custom `profile.json` yields
+ * `profile-sessions.json`.
+ * @param suffix - file suffix without the `.json` extension.
+ * @returns the sibling file path.
+ */
+export declare function authStateFile(suffix: string): string;
 /** In-memory snapshot of the credential file (re-read on every auth). */
 interface CredentialFile {
     /** The configured username. */
