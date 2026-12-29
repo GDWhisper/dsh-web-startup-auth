@@ -33,7 +33,7 @@
 | `src/login-page.ts` | 自包含登录/注册页 HTML（黑白蓝风格 + brand wordmark SVG + 人机验证控件）；读取 `#invite=`（结果确定前保留在地址栏，hash-only 导航自动刷新），非已登录管理员时调用 `/api/auth/invite/redeem`，失败保留密码登录表单 |
 | `src/client/dsh-upgrade-card.tsx` / `src/client/dsh-upgrade-store.ts` | 「DSH 升级」卡片与 client store：模块顶层预取、10min TTL/共享 in-flight、确认/apply、恢复轮询与自动刷新、终态横幅与 ack（见 `settings-section.md`） |
 | `src/client/remote-access-panel.tsx` | 「远程访问」子标签：访问地址与可达性/HTTP 提示、一次性二维码/链接（`qrcode.react`）、设备列表与两次确认退登、每 5 秒活动轮询（见 `remote-access.md`） |
-| `src/client/remote-connection-slot.ts` / `remote-connection-takeover.tsx` | 官方「远程连接」入口接管：content 槽 priority -1 替换、extensions 槽以 `id: 'devices'` priority -1 遮蔽官方设备管理项（见 `settings-section.md`） |
+| `src/client/remote-connection-slot.ts` / `remote-connection-takeover.tsx` | 官方「远程连接」入口接管：content 槽 priority -1 替换、extensions 槽以 `id: 'devices'` priority -1 遮蔽官方设备管理项；接管页提供临时「解锁」（解除两项接管、由不可见 sentinel 在离开设置后恢复）（见 `settings-section.md`） |
 | `src/client/index.tsx` | **前端插件**：向设置面板 `settings.section` 注册「远程&认证」标签页（账号与安全、远程访问、更新与服务、日志四个子标签；退出登录 + 修改用户名 + 修改密码 + 会话有效期 + 人机验证开关 + 远程访问面板 + 插件升级卡片 + DSH 本体升级卡片 + 服务控制/日志卡片 + 页底插件信息卡），打包为 `lib/client.js` |
 | `tsdown.config.ts` | 前端插件打包配置（`window.__ModuleLoader__.load` 格式、external 列表） |
 | `src/index.ts` | 仅类型导出（`WebStartupValues`、`AuthConfig`、`WebAuthService`） |

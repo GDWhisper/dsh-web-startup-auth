@@ -5,15 +5,32 @@
  * visible while this package owns the remote-access flow. The official
  * Device management extension is shadowed in its list slot by
  * `EmptyRemoteConnectionExtension`; this component stays purely presentational.
+ * Its unlock button temporarily exposes the official panel for the current
+ * page view; re-locking is handled by the slot registrar when the section
+ * unmounts.
  */
 
+import { useEffect } from 'react'
 import type { ReactElement } from 'react'
+
+/** Props supplied by the slot registration to the takeover panel. */
+export interface RemoteConnectionTakeoverProps {
+  /** Dispose the takeover registrations and show the official panel. */
+  onUnlock?: () => void
+}
+
+/** Props supplied by the slot registration to the lifecycle sentinel. */
+export interface TakeoverSectionSentinelProps {
+  /** Re-arm the takeover once the official settings section unmounts. */
+  onLeave?: () => void
+}
 
 /**
  * Render the takeover notice in place of the official Remote connection panel.
+ * @param props - invoked when the owner chooses the temporary unlock action.
  * @returns The visible substitution for the official settings content.
  */
-export function RemoteConnectionTakeover(): ReactElement {
+export function RemoteConnectionTakeover({ onUnlock }: RemoteConnectionTakeoverProps = {}): ReactElement {
   return (
     <section
       className="dsh-wsa-rc-takeover"
@@ -28,15 +45,39 @@ export function RemoteConnectionTakeover(): ReactElement {
       </span>
       <div className="dsh-wsa-rc-takeover-body">
         <h2 id="dsh-wsa-rc-takeover-title" className="dsh-wsa-rc-takeover-title">
-          远程功能已被本插件接管
+          远程功能已被「远程&amp;认证」插件接管
         </h2>
         <p className="dsh-wsa-rc-takeover-copy">
-          官方「远程连接」入口已在此实例停用；访问地址、一次性二维码/登录链接与设备管理已由本插件在「远程&amp;认证 → 远程访问」提供。官方配对申请暂未迁移。
+          官方「远程连接」入口已在此实例停用；访问地址、一次性二维码/登录链接与设备管理已由「远程&amp;认证」插件提供，请前往「远程&amp;认证 → 远程访问」使用。官方配对申请暂未迁移。
         </p>
         <p className="dsh-wsa-rc-takeover-note">
-          此入口仅保留说明，不再提供操作。
+          此入口默认仅保留说明；需要查看官方界面时可临时解锁，刷新页面或重新进入设置后恢复接管。
         </p>
+        <div className="dsh-wsa-rc-takeover-actions">
+          <button
+            type="button"
+            className="dsh-wsa-btn dsh-wsa-btn--sm dsh-wsa-btn--warn-outline"
+            onClick={() => onUnlock?.()}
+            disabled={onUnlock === undefined}
+          >
+            解锁
+          </button>
+          <span className="dsh-wsa-rc-takeover-hint">仅对当前页面生效</span>
+        </div>
       </div>
     </section>
   )
+}
+
+/**
+ * Invisible extension that stays mounted while the official Remote connection
+ * section is visible, including after unlocking. Leaving the section (switching
+ * settings tabs or closing settings) runs the effect cleanup, which re-arms the
+ * takeover for the next visit.
+ * @param props - re-arm callback supplied by the slot registration.
+ * @returns nothing; this entry only observes the section lifecycle.
+ */
+export function TakeoverSectionSentinel({ onLeave }: TakeoverSectionSentinelProps = {}): null {
+  useEffect(() => () => { onLeave?.() }, [onLeave])
+  return null
 }
