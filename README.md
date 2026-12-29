@@ -35,7 +35,7 @@ dsh plugin --profile web add dsh-web-startup-auth@latest
 
 ![登录页](docs/login-page.png)
 
-> 仅跟进官方 dsh `next` 通道（不跟 `alpha`），当前基线 **0.3.0-rc.5**，peer 范围 `>=0.1.7-rc.1 <0.4.0-0`；同一份产物兼容 dsh 0.2.2 与 0.2.3+。详见 [docs/upgrade-dsh-0.2.0-playbook.md](docs/upgrade-dsh-0.2.0-playbook.md)。
+> 仅跟进官方 dsh `next` 通道（不跟 `alpha`），当前基线 **0.4.0-rc.1**，peer 范围 `>=0.1.7-rc.1 <0.5.0-0`；同一份产物兼容 dsh 0.2.2 与 0.2.3+。详见 [docs/upgrade-dsh-0.2.0-playbook.md](docs/upgrade-dsh-0.2.0-playbook.md)。
 
 ---
 
@@ -119,7 +119,7 @@ dsh plugin --profile web add .
 
 - `dsh plugin` 是 pnpm 转发器，`--profile <name>` 必填；`add .` 会以 `link:` 方式挂载当前目录。改动源码后需重新 `npm run build` 并重启 `dsh web`。
 - 安装后补丁自动生效，**不要再用 `--patch` 叠加**，否则会重复插入插件。
-- 支持 dsh `>=0.1.7-rc.1 <0.4.0-0`；超出范围时 dsh 会跳过本 bundle 并在启动日志打印原因。
+- 支持 dsh `>=0.1.7-rc.1 <0.5.0-0`；超出范围时 dsh 会跳过本 bundle 并在启动日志打印原因。
 
 </details>
 
@@ -226,7 +226,7 @@ dsh --profile web auth-reset --username <新用户名>    # 修改/修复用户�
 <details>
 <summary><b>升级 dsh 之后插件行为异常？</b></summary>
 
-npm 安装的用户可在 **设置 → 远程&amp;认证 → 更新与服务** 一键升级并重启，或重跑 `dsh plugin --profile web add dsh-web-startup-auth@latest`。源码安装需 `npm run build` 后重启。若启动日志出现 `skipped`，说明当前 dsh 超出了 `>=0.1.7-rc.1 <0.4.0-0` 范围。
+npm 安装的用户可在 **设置 → 远程&amp;认证 → 更新与服务** 一键升级并重启，或重跑 `dsh plugin --profile web add dsh-web-startup-auth@latest`。源码安装需 `npm run build` 后重启。若启动日志出现 `skipped`，说明当前 dsh 超出了 `>=0.1.7-rc.1 <0.5.0-0` 范围。
 
 </details>
 

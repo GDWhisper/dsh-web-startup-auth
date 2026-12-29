@@ -15,22 +15,19 @@ describe('package manifest version gate', () => {
   }
 
   it('declares the supported dsh range as a peer', () => {
-    expect(manifest.peerDependencies?.['@deepseek-ai/dsh']).toBe('>=0.1.7-rc.1 <0.4.0-0')
+    expect(manifest.peerDependencies?.['@deepseek-ai/dsh']).toBe('>=0.1.7-rc.1 <0.5.0-0')
   })
 
-  it('keeps the -0 upper bound (bare <0.4.0 would admit 0.4.0 rc releases)', () => {
+  it('keeps the -0 upper bound (bare <0.5.0 would admit 0.5.0 rc releases)', () => {
     // The loader evaluates with semver includePrerelease: true, where
-    // `<0.4.0` matches 0.4.0-rc.1 — the version line the gate must refuse
-    // until that line is reviewed. The `-0` suffix sorts before every
-    // prerelease identifier (numeric identifiers have the lowest precedence),
-    // so `<0.4.0-0` refuses the whole 0.4 line including its release
-    // candidates. Verified against the semver copy shipped inside the dsh CLI
-    // at the 0.3.0-rc.1 review. Re-verify against the loader's actual semver
-    // with:
-    //   node -e "const s=require('semver'); console.log(s.satisfies('0.4.0-rc.1','<0.4.0',{includePrerelease:true}), s.satisfies('0.4.0-rc.1','<0.4.0-0',{includePrerelease:true}))"
-    // (expected output: true false)
-    expect(manifest.peerDependencies?.['@deepseek-ai/dsh']).toContain('<0.4.0-0')
-    expect(manifest.peerDependencies?.['@deepseek-ai/dsh']).not.toMatch(/<0\.4\.0$/)
+    // `<0.5.0` matches 0.5.0-rc.1 — the next unreviewed version line. The `-0`
+    // suffix sorts before every prerelease identifier (numeric identifiers
+    // have the lowest precedence), so `<0.5.0-0` admits 0.4.0-rc.1 / 0.4.0 while
+    // refusing the whole 0.5 line. Re-verify against the loader's semver with:
+    //   node -e "const s=require('semver'); console.log(s.satisfies('0.5.0-rc.1','<0.5.0',{includePrerelease:true}), s.satisfies('0.5.0-rc.1','<0.5.0-0',{includePrerelease:true}), s.satisfies('0.4.0-rc.1','<0.5.0-0',{includePrerelease:true}))"
+    // (expected output: true false true)
+    expect(manifest.peerDependencies?.['@deepseek-ai/dsh']).toContain('<0.5.0-0')
+    expect(manifest.peerDependencies?.['@deepseek-ai/dsh']).not.toMatch(/<0\.5\.0$/)
   })
 
   it('marks the dsh peer optional (no package manager may auto-install the CLI)', () => {

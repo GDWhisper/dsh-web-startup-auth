@@ -35,7 +35,7 @@ dsh plugin --profile web add dsh-web-startup-auth@latest
 
 ![Login page](docs/login-page.png)
 
-> Tracks only the official dsh `next` channel (not `alpha`). Current baseline: **0.3.0-rc.5**, peer range `>=0.1.7-rc.1 <0.4.0-0`; one artifact supports both dsh 0.2.2 and 0.2.3+. See [docs/upgrade-dsh-0.2.0-playbook.md](docs/upgrade-dsh-0.2.0-playbook.md).
+> Tracks only the official dsh `next` channel (not `alpha`). Current baseline: **0.4.0-rc.1**, peer range `>=0.1.7-rc.1 <0.5.0-0`; one artifact supports both dsh 0.2.2 and 0.2.3+. See [docs/upgrade-dsh-0.2.0-playbook.md](docs/upgrade-dsh-0.2.0-playbook.md).
 
 ---
 
@@ -119,7 +119,7 @@ dsh plugin --profile web add .
 
 - `dsh plugin` forwards to pnpm and requires `--profile <name>`; `add .` mounts the current directory via `link:`. Rebuild (`npm run build`) and restart `dsh web` after source changes.
 - Do **not** stack `--patch` on top of an installed bundle, or the plugin will be inserted twice.
-- Supports dsh `>=0.1.7-rc.1 <0.4.0-0`. Outside this range dsh skips the bundle and prints the reason in the startup log.
+- Supports dsh `>=0.1.7-rc.1 <0.5.0-0`. Outside this range dsh skips the bundle and prints the reason in the startup log.
 
 </details>
 
@@ -226,7 +226,7 @@ Each rotates the session secret, signing out all browsers. As a fallback, delete
 <details>
 <summary><b>Plugin behaves oddly after upgrading dsh?</b></summary>
 
-npm installs can upgrade from **Settings &rarr; Remote &amp; Auth &rarr; Updates &amp; Service** and restart, or re-run `dsh plugin --profile web add dsh-web-startup-auth@latest`. Source installs must run `npm run build` and restart. If the startup log prints `skipped`, the running dsh is outside `>=0.1.7-rc.1 <0.4.0-0`.
+npm installs can upgrade from **Settings &rarr; Remote &amp; Auth &rarr; Updates &amp; Service** and restart, or re-run `dsh plugin --profile web add dsh-web-startup-auth@latest`. Source installs must run `npm run build` and restart. If the startup log prints `skipped`, the running dsh is outside `>=0.1.7-rc.1 <0.5.0-0`.
 
 </details>
 
