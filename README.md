@@ -67,7 +67,7 @@ dsh plugin --profile web add dsh-web-startup-auth@latest
   <tr>
     <td width="50%" valign="top">
       <b>服务控制与 CLI</b><br />
-      面板支持在兼容性 / Node / 安装方式闸门检查通过后一键升级全局 <code>@deepseek-ai/dsh</code>（后台安装、健康检查、失败时尝试自动回滚）与一键重启 / 停止 <code>dsh web</code>，支持自重启与退出码托管双模式；提供 <code>dsh web status</code>、<code>dsh web stop</code>、重复启动提示与日志自动轮转（<a href="./docs/agent/dsh-upgrade.md">升级说明</a>）。
+      面板支持在兼容性与安装方式闸门检查通过后一键升级全局 <code>@deepseek-ai/dsh</code>（目标 Node 声明不符时给出软提醒仍可升级）（后台安装、健康检查、失败时尝试自动回滚）与一键重启 / 停止 <code>dsh web</code>，支持自重启与退出码托管双模式；提供 <code>dsh web status</code>、<code>dsh web stop</code>、重复启动提示与日志自动轮转（<a href="./docs/agent/dsh-upgrade.md">升级说明</a>）。
     </td>
     <td width="50%" valign="top">
       <b>限流与拼图彩蛋</b><br />
@@ -237,7 +237,7 @@ npm 安装的用户可在 **设置 → 远程&amp;认证 → 更新与服务** �
 
 在 **设置 → 远程&amp;认证 → 更新与服务 → DSH 升级** 中检查更新并确认。插件会先写 journal，再启动独立后台 worker：等旧进程退出，**先自动备份 `$DSH_HOME/storages/` 下的存储文件**（工作区、定时任务等），再用 npm 或 pnpm 全局安装目标版本，以原启动参数和端口拉起新服务，并连续两次通过 `/api/auth/about` 健康检查（严格核对宿主版本 `hostVersion` 等于目标版本）才算成功；安装、启动或健康检查失败会自动尝试回滚旧版本（目标曾启动过时**一并恢复这份存储备份**，不删除窗口内新建的文件而是隔离保留）。升级期间请避免在同一数据目录并行运行其它 `dsh` 命令（若回滚或存储恢复本身也失败，卡片会明确提示需要到终端处理并给出备份目录位置）。点击「知道了」确认结果后通常会清理这份备份；但若回滚本身未成功（`rollback-failed`），只关闭提示并保留备份目录供你拷回文件（横幅有提示，恢复完成后请手动删除该 `.storage-backup` 目录）。升级期间请保持浏览器打开，页面会在服务恢复后自动刷新并显示结果。
 
-只有 `self-respawn` 模式、固定端口（CLI 的 `--port 0` 与 profile 的 `webserver.config.port: 0` 都会拒绝）、由 npm/pnpm 全局安装且不是 `link:` 的 DSH，且当前服务能读出宿主版本 `hostVersion`（健康检查需严格核对版本）时才能使用。目标版本必须在本插件声明的兼容范围内、满足目标 `engines.node`（DSH 0.3.0-rc.5 / 0.4.0 要求 Node `^24.22.3 || >=26.13.1`），且旧版本仍在 registry 中供回滚。条件不满足时卡片会直接说明原因，不会改包也不会重启：「插件不兼容」会顺带查询 npm 最新插件的支持范围——预检选源与本页插件更新卡片完全一致（且会识别 `link:`/源码安装并提示更新源码，不提示去网页升插件），只有插件卡片实际会安装的那版插件支持目标 DSH 时才提示先升级插件，否则明确告知升级插件也无法解决或需等待适配；「Node 版本不满足」会提示升级 Node 并在新 Node 下重启服务（nvm 用户注意：远程升级会沿用当前服务的 Node 二进制，仅改 shell 默认版本而不重启服务无效）。实现与状态机见 [docs/agent/dsh-upgrade.md](docs/agent/dsh-upgrade.md)。
+只有 `self-respawn` 模式、固定端口（CLI 的 `--port 0` 与 profile 的 `webserver.config.port: 0` 都会拒绝）、由 npm/pnpm 全局安装且不是 `link:` 的 DSH，且当前服务能读出宿主版本 `hostVersion`（健康检查需严格核对版本）时才能使用。目标版本必须在本插件声明的兼容范围内，且旧版本仍在 registry 中供回滚（这两项不满足是硬拦截）。目标 `engines.node`（官方声明的 Node 版本范围，如 DSH 0.3.0-rc.5 / 0.4.0 声明 `^24.22.3 || >=26.13.1`）**只做软提醒、不拦截**：当前服务 Node 不在该范围内时卡片会显示简短黄色警告，说明官方声明范围与当前版本、官方未强制限制仍可升级，以及升级沿用当前服务 Node 二进制（nvm 切版本须先重启本服务才生效），确认后仍可继续升级。硬拦截条件不满足时卡片会直接说明原因，不会改包也不会重启：「插件不兼容」会顺带查询 npm 最新插件的支持范围——预检选源与本页插件更新卡片完全一致（且会识别 `link:`/源码安装并提示更新源码，不提示去网页升插件），只有插件卡片实际会安装的那版插件支持目标 DSH 时才提示先升级插件，否则明确告知升级插件也无法解决或需等待适配。实现与状态机见 [docs/agent/dsh-upgrade.md](docs/agent/dsh-upgrade.md)。
 
 </details>
 

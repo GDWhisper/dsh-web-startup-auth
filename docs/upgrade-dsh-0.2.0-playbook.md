@@ -615,7 +615,7 @@ typecheck 0 错 / **401/401** / `npm run build` 通过；`lib/client.js` 与入�
 - **`app-boot` 版本门槛语义未变**：`unmetRequirements` 仍是 `engines.dsh` 存在时只按它裁决，否则遍历全部 `@deepseek-ai/dsh` 与 `@deepseek-ai/dsh-*` 的 `peerDependencies`（`semver.satisfies(..., { includePrerelease: true })`，`optional` meta 不豁免；`workspace:^|~|*` 按 runtimeVersion 替换，本插件无此写法）。0.4 新增 `dsh plugin allow-version` 的精确版本对豁免（`exemptions`），默认空，不影响正常包。
 - **`profileContext` 新增字段**：`runtimeVersion`（运行 dsh 版本，0.4 由 launcher 注入；0.3.0-rc.5 无此字段）与 `telemetryModeEnv`；`installAnchor` 与 `home`（= `resolveDshHome()`）保持。因此 `readHostVersion` 用 `runtimeVersion` 优先、`installAnchor` 读包版本兜底，两个时代都实测返回正确 `hostVersion`。
 - **`client-modules` 结构调整（内部重构）**：`client/manifest.ts` 的 `parseDshClient` 等移到新 `src/protocol.ts`、boot 注入移到 `boot-graph.ts`；组合 bundle URL 仍是 `/plugins/??<pkg1>/client.js,...&rev=...` 经 `prefix` 路由 `/plugins` 提供（不是 `/plugins/<pkg>/client.js` 直连路径——直连路径本来就不存在，带 `rev` 的合并 URL 才是真相）。实测 SPA `<link rel="preload">` 与 `<script src>` 中正确包含 `dsh-web-startup-auth/client.js`。
-- **Node 版本要求上调**：`@deepseek-ai/dsh@0.4.0-rc.1` 的 `engines.node` 为 **`^24.22.3 || >=26.13.1`**；复核发现 **`@deepseek-ai/dsh@0.3.0-rc.5` 的 `engines.node` 同样已经是这个范围**（当前线上 3080 跑在 Node v24.15.0 只是 npm 默认不强制 `engine-strict` 且宿主运行时未硬性拒绝）。这解释了为什么远程升级卡片在放宽 peer 后一定会遇到第二道 `node-incompatible` 闸门。
+- **Node 版本要求上调**：`@deepseek-ai/dsh@0.4.0-rc.1` 的 `engines.node` 为 **`^24.22.3 || >=26.13.1`**；复核发现 **`@deepseek-ai/dsh@0.3.0-rc.5` 的 `engines.node` 同样已经是这个范围**（当前线上 3080 跑在 Node v24.15.0 只是 npm 默认不强制 `engine-strict` 且宿主运行时未硬性拒绝）。这解释了为什么远程升级卡片在放宽 peer 后一定会遇到第二道 `node-incompatible` 检查（后于同日改为软提醒 `warning: 'node-incompatible'`，不再拦截，见 `docs/agent/dsh-upgrade.md`）。
 - **存储格式版本盘点**：全量对比 0.3.0-rc.5 与 0.4.0-rc.1 的 persistence schema catalog，只有 `workspace`（v2→v3）与 `schedule`（v2→v3）存储域升版本（`session-projection-cache` 域版本保持 `7`，其 `per-record` 目录为缓存）。上游存储封装外层是 `unit: { name, version }` + `global` + `tables`（`dsh-storage-json` `single` 布局，root 来自 `dsh-base/cordis.patch.yml` 的 `!!js dshHomePath('storages')`）。**实测发现 workspace 域懒打开**：0.4 服务启动且 `/api/auth/about` 健康后 `workspace.json` 仍是 `unit.version: 2`，懒迁移风险已如实写入 `dsh-upgrade.md`。
 
 ### 3. 依赖与 lock 变更
@@ -628,7 +628,7 @@ typecheck 0 错 / **401/401** / `npm run build` 通过；`lib/client.js` 与入�
 
 - `npm run typecheck` 0 错；`vitest run tests` **603/603**（审核后）；`npm run build` 通过；`npm pack` 的 `prepack`（typecheck + test + build）全链路通过，产物 `lib/` 已重建且 `lib/dsh-upgrade-worker.js` 等独立入口齐全。
 - 双时代隔离实例实机（0.4.0-rc.1 与 0.3.0-rc.5 同 tarball、`0.0.0.0` 与 `::` 双栈）全绿；真实 HTTP `apply` 从 0.3.0-rc.5 升到 0.4.0-rc.1 成功；真实 worker 失败回滚完成真实包重装 + `workspace.json` 从 v3 逐字节恢复回 v2 + 拉起真实 0.3.0-rc.5 成功。详细探针数值与临时环境说明见 `docs/agent/dsh-upgrade.md`「代码与测试地图」。
-- 本机生产实例（PID 2386361，3080 端口，`~/.dsh`）全程未重启、未改包、未写数据；隔离测试进程均已确认退出。要让本机网页卡片真正升 0.4，仍需先把本机 Node 升到 `^24.22.3 || >=26.13.1` 并在新 Node 下重启 `dsh web`（并需发布/安装支持 0.4 的新插件版本才能让普通 npm 安装用户跨过 `plugin-incompatible`）。
+- 本机生产实例（PID 2386361，3080 端口，`~/.dsh`）全程未重启、未改包、未写数据；隔离测试进程均已确认退出。按当日早前硬闸门设计，本机网页卡片升 0.4 需先把本机 Node 升到 `^24.22.3 || >=26.13.1` 并在新 Node 下重启 `dsh web`（后于同日将 Node 检查改为软提醒，不升 Node 也可确认升级，但仍建议升 Node；普通 npm 安装用户仍需发布/安装支持 0.4 的新插件版本才能跨过 `plugin-incompatible`）。
 
 ### 5. 独立只读审核门禁结论（2026-12-29）
 

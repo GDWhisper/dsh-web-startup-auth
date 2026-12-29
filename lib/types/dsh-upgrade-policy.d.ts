@@ -35,10 +35,16 @@ export interface DshTarget {
  * @returns the chosen release, or undefined when no official release exists.
  */
 export declare function pickDshTarget(packument: unknown): DshTarget | undefined;
-export type DshTargetBlockReason = 'plugin-incompatible' | 'node-incompatible' | 'rollback-unavailable' | 'target-unavailable';
+export type DshTargetBlockReason = 'plugin-incompatible' | 'rollback-unavailable' | 'target-unavailable';
 export interface DshTargetEvaluation {
     ok: boolean;
     reason?: DshTargetBlockReason;
+    /**
+     * Advisory-only warning (`node-incompatible` = target `engines.node` does not
+     * accept the running Node). Never sets `ok: false`; npm/DSH do not hard-enforce
+     * `engines.node` at runtime, so the user may still choose to upgrade.
+     */
+    warning?: 'node-incompatible';
     nodeRange?: string;
     dshRanges?: string[];
     pluginVersion?: string;
@@ -60,15 +66,18 @@ export declare function satisfiesNodeRange(nodeVersion: string, range: string): 
  *
  * 1. the target must satisfy the plugin's DSH compatibility range (otherwise
  *    the host loader would skip this bundle and remote access would vanish);
- * 2. the target's `engines.node` must accept the running Node;
- * 3. the current version must still be published so an automatic rollback can
+ * 2. the current version must still be published so an automatic rollback can
  *    reinstall it.
+ *
+ * The target's `engines.node` is an official declared range, not a hard runtime
+ * requirement: a mismatch is reported as `warning: 'node-incompatible'` (with
+ * `nodeRange`) alongside `ok: true` so callers can warn but still allow upgrade.
  *
  * @param packument - the packument that advertised `version`.
  * @param version - the candidate target version.
  * @param current - the currently installed version.
  * @param options - compatibility facts.
- * @returns the verdict; `ok` is true only when every gate passes.
+ * @returns the verdict; `ok` is true when every hard gate passes (possibly with `warning`).
  */
 export declare function evaluateDshTarget(packument: unknown, version: string, current: string, options?: DshTargetEvaluationOptions): DshTargetEvaluation;
 export type DshPluginFixKind = 'upgrade-plugin' | 'wait-plugin' | 'source-install' | 'unknown';

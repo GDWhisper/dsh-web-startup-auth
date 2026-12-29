@@ -29,7 +29,7 @@ const CHECK_STATUSES = new Set([
 const REASONS = new Set<DshUpgradeReason>([
   'missing_app_exit', 'random_port', 'exit_mode',
   'no_install_anchor', 'unreadable_install', 'linked_install', 'unmanaged_install',
-  'plugin-incompatible', 'node-incompatible', 'rollback-unavailable', 'target-unavailable',
+  'plugin-incompatible', 'rollback-unavailable', 'target-unavailable',
   'restart_in_progress', 'plugin_update_in_progress', 'plugin-manifest-unreadable',
   'no_plugin_manager', 'no_registry',
   'host-version-unavailable',
@@ -139,6 +139,7 @@ export function parseDshUpgradeCheckState(value: unknown): DshUpgradeCheckState 
     ...(typeof row.pluginVersion === 'string' ? { pluginVersion: row.pluginVersion } : {}),
     ...(typeof row.nodeRange === 'string' ? { nodeRange: row.nodeRange } : {}),
     ...(typeof row.nodeVersion === 'string' ? { nodeVersion: row.nodeVersion } : {}),
+    ...(row.warning === 'node-incompatible' ? { warning: 'node-incompatible' as const } : {}),
     ...(registries === undefined ? {} : { registries }),
     ...(pluginFix === undefined ? {} : { pluginFix }),
     ...(typeof row.latestPluginVersion === 'string' ? { latestPluginVersion: row.latestPluginVersion } : {}),
@@ -184,6 +185,15 @@ export function formatPluginIncompatibleReason(state: DshUpgradeCheckState | und
     return `${head}npm 上最新插件${verText}也尚未声明支持该 DSH 版本，升级插件暂时无法解决；请等待插件发布适配版本，或在终端手动升级。`
   }
   return `${head}请先查看本页插件更新是否有支持该版本的新版插件；若暂无适配版本，需等待插件发布或在终端手动升级。`
+}
+
+/**
+ * Soft advisory for a target whose declared `engines.node` excludes the
+ * running Node. Never blocks upgrade; explains official declared range, that
+ * npm does not hard-enforce it, and that the worker reuses current Node binary.
+ */
+export function formatNodeWarning(state: Pick<DshUpgradeCheckState, 'nodeRange' | 'nodeVersion'>): string {
+  return `官方声明需 Node ${state.nodeRange ?? '更高版本'}（当前 ${state.nodeVersion ?? '未知'}），不在声明范围内但官方未强制限制，仍可升级。注意：升级沿用当前 Node 二进制，nvm 切版本须先重启本服务才生效。`
 }
 
 export type DshUpgradeApplyOutcome =

@@ -2,8 +2,8 @@
  * DSH host upgrade service ("DeepSeek Harness 升级").
  *
  * Checks the registry for a newer official `@deepseek-ai/dsh` release, runs
- * safety gates (plugin compatibility range, target Node engine, rollback
- * availability, restart capability), and starts a detached worker that
+ * safety gates (plugin compatibility range, rollback availability, restart
+ * capability, plus a non-blocking `engines.node` advisory), and starts a detached worker that
  * performs the global install, launches the replacement server, verifies it
  * through the auth plugin's own public endpoint, and rolls back on failure.
  *
@@ -20,7 +20,7 @@ import { type UpdateManagerLike } from './update.ts';
 export declare const DSH_UPGRADE_HEALTH_PATH = "/api/auth/about";
 export declare const DSH_UPGRADE_WORKER_SCRIPT = "dsh-upgrade-worker.js";
 /** Every refusal/failure reason the UI may localize. */
-export type DshUpgradeReason = 'missing_app_exit' | 'random_port' | 'exit_mode' | 'no_install_anchor' | 'unreadable_install' | 'linked_install' | 'unmanaged_install' | 'plugin-incompatible' | 'node-incompatible' | 'rollback-unavailable' | 'target-unavailable' | 'restart_in_progress' | 'plugin_update_in_progress' | 'plugin-manifest-unreadable' | 'no_plugin_manager' | 'no_registry' | 'host-version-unavailable';
+export type DshUpgradeReason = 'missing_app_exit' | 'random_port' | 'exit_mode' | 'no_install_anchor' | 'unreadable_install' | 'linked_install' | 'unmanaged_install' | 'plugin-incompatible' | 'rollback-unavailable' | 'target-unavailable' | 'restart_in_progress' | 'plugin_update_in_progress' | 'plugin-manifest-unreadable' | 'no_plugin_manager' | 'no_registry' | 'host-version-unavailable';
 export type DshUpgradeCheckStatus = 'unsupported' | 'current' | 'available' | 'blocked' | 'applying' | 'busy' | 'failed';
 export interface DshUpgradeCapability {
     supported: boolean;
@@ -42,6 +42,12 @@ export interface DshUpgradeCheckState {
     /** Effective compatibility ranges declared by this plugin. */
     dshRanges?: string[];
     pluginVersion?: string;
+    /**
+     * Soft, non-blocking advisory (`node-incompatible` = running Node is outside
+     * the target's declared `engines.node`). Upgrade remains allowed; UI shows
+     * `nodeRange` / `nodeVersion` with an explanation before confirming.
+     */
+    warning?: 'node-incompatible';
     nodeRange?: string;
     nodeVersion?: string;
     registries?: string[];

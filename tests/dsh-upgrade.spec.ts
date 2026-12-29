@@ -239,6 +239,8 @@ describe('DshUpgradeService.check', () => {
       registries: ['https://registry.npmjs.org'],
     })
     expect(first.upgrade).toBeUndefined()
+    expect(first).not.toHaveProperty('warning')
+    expect(first).not.toHaveProperty('nodeRange')
     expect((svc as unknown as { fetchCalls: string[] }).fetchCalls).toEqual([
       'https://registry.npmjs.org/@deepseek-ai/dsh',
     ])
@@ -301,7 +303,7 @@ describe('DshUpgradeService.check', () => {
     })
   })
 
-  it('blocks a target whose Node engine rejects the running Node', async () => {
+  it('offers and applies a target with a soft Node warning when engines.node excludes running Node', async () => {
     const svc = service({
       packument: packument({
         versions: [FROM, NEXT],
@@ -310,15 +312,23 @@ describe('DshUpgradeService.check', () => {
       }),
       pluginDshRanges: ['>=0.1.7-rc.1 <0.5.0-0'],
       nodeVersion: 'v24.15.0',
+      isWorkerAlive: pid => pid === 4242,
+      spawnWorker: async (payload) => {
+        acknowledgeWorker(payload)
+        return { pid: 4242 }
+      },
     })
     const state = await svc.check()
     expect(state).toMatchObject({
-      status: 'blocked',
+      status: 'available',
       latest: NEXT,
-      reason: 'node-incompatible',
+      warning: 'node-incompatible',
       nodeRange: '^24.22.3 || >=26.13.1',
       nodeVersion: 'v24.15.0',
+      capability: { supported: true },
     })
+    expect(state.reason).toBeUndefined()
+    expect(await svc.apply(NEXT)).toMatchObject({ kind: 'accepted' })
   })
 
   it('blocks when the current version is missing from the registry (no rollback)', async () => {

@@ -103,17 +103,31 @@ describe('compatibility gates', () => {
     const verdict = evaluateDshTarget(base, '0.4.0-rc.1', '0.3.0-rc.5', {
       dshRanges: ['>=0.1.7-rc.1 <0.4.0-0'],
       pluginVersion: '0.2.2',
-      nodeVersion: 'v24.22.3',
+      nodeVersion: 'v24.15.0',
     })
     expect(verdict).toMatchObject({ ok: false, reason: 'plugin-incompatible', pluginVersion: '0.2.2' })
   })
 
-  it('blocks a target whose engines.node rejects the running Node', () => {
+  it('softly warns (does not block) when engines.node rejects the running Node', () => {
     const verdict = evaluateDshTarget(base, '0.4.0-rc.1', '0.3.0-rc.5', {
       dshRanges: ['>=0.1.7-rc.1 <0.5.0-0'],
       nodeVersion: 'v24.15.0',
     })
-    expect(verdict).toMatchObject({ ok: false, reason: 'node-incompatible', nodeRange: '^24.22.3 || >=26.13.1' })
+    expect(verdict).toMatchObject({ ok: true, warning: 'node-incompatible', nodeRange: '^24.22.3 || >=26.13.1' })
+    expect(verdict).not.toHaveProperty('reason')
+    expect(evaluateDshTarget(base, '0.4.0-rc.1', '0.3.0-rc.5', {
+      dshRanges: ['>=0.1.7-rc.1 <0.5.0-0'],
+      nodeVersion: 'v24.22.3',
+    })).toEqual({ ok: true, dshRanges: ['>=0.1.7-rc.1 <0.5.0-0'] })
+    // Hard gates still win over the Node soft warning.
+    const noRollback = packument({
+      tags: { next: '0.4.0-rc.1' },
+      versions: { '0.4.0-rc.1': { engines: { node: '^24.22.3 || >=26.13.1' } } },
+    })
+    expect(evaluateDshTarget(noRollback, '0.4.0-rc.1', '0.3.0-rc.5', {
+      dshRanges: ['>=0.1.7-rc.1 <0.5.0-0'],
+      nodeVersion: 'v24.15.0',
+    })).toMatchObject({ ok: false, reason: 'rollback-unavailable' })
   })
 
   it('requires the current version to remain published for rollback', () => {

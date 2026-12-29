@@ -25,6 +25,12 @@ export declare function parseDshUpgradeStatusState(value: unknown): DshUpgradeSt
  * npm's offered plugin release supports the target DSH version.
  */
 export declare function formatPluginIncompatibleReason(state: DshUpgradeCheckState | undefined): string;
+/**
+ * Soft advisory for a target whose declared `engines.node` excludes the
+ * running Node. Never blocks upgrade; explains official declared range, that
+ * npm does not hard-enforce it, and that the worker reuses current Node binary.
+ */
+export declare function formatNodeWarning(state: Pick<DshUpgradeCheckState, 'nodeRange' | 'nodeVersion'>): string;
 export type DshUpgradeApplyOutcome = {
     kind: 'accepted';
 } | {

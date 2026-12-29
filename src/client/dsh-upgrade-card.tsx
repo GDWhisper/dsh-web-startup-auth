@@ -17,6 +17,7 @@ import { isConfirmedWebAuthUnauthorized } from './restart-card.tsx'
 import {
   DSH_UPGRADE_STATUS_PATH,
   DshUpgradeClient,
+  formatNodeWarning,
   formatPluginIncompatibleReason,
   isDshUpgradeTerminalPhase,
   parseDshUpgradeStatusState,
@@ -81,9 +82,6 @@ function reasonText(reason: DshUpgradeReason | undefined, state: DshUpgradeCheck
   if (reason === undefined) return undefined
   if (reason === 'plugin-incompatible') {
     return formatPluginIncompatibleReason(state)
-  }
-  if (reason === 'node-incompatible') {
-    return `目标版本${state?.latest === undefined ? '' : ` v${state.latest}`} 需要 Node ${state?.nodeRange ?? '更高版本'}，当前为 ${state?.nodeVersion ?? '未知'}。请先升级 Node 并在新版 Node 下重启 dsh web 后重试（nvm 用户须切换默认/运行 Node 版本并重启服务，远程升级会沿用当前服务的 Node 二进制）。`
   }
   if (reason === 'rollback-unavailable') {
     return `当前版本${state?.current === undefined ? '' : ` v${state.current}`} 不在 registry 的可用版本中，无法保证升级失败时自动回滚，已阻止升级。`
@@ -480,6 +478,7 @@ export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateA
     || (state?.status === 'applying' && !pollTimedOut)
   const description = state === undefined ? undefined : describeState(state)
   const upgradeable = state?.status === 'available' && typeof state.latest === 'string'
+  const nodeWarning = upgradeable && state?.warning === 'node-incompatible' ? formatNodeWarning(state) : undefined
   const banner = terminalBanner(state?.upgrade)
   const currentLabel = state !== undefined && state.current !== '' ? `（当前 v${state.current}）` : ''
   const managerHint = state?.capability.manager !== undefined
@@ -531,6 +530,12 @@ export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateA
               </div>
             )}
           </div>
+
+          {nodeWarning !== undefined && !polling && (
+            <div className="dsh-wsa-notice dsh-wsa-notice--warning" role="status">
+              <span>{nodeWarning}</span>
+            </div>
+          )}
 
           {upgradeable && confirmApply && (
             <div className="dsh-wsa-confirm-bar">

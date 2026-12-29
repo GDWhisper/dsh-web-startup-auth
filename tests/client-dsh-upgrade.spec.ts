@@ -4,6 +4,7 @@ import {
   DSH_UPGRADE_APPLY_PATH,
   DSH_UPGRADE_CHECK_PATH,
   DshUpgradeClient,
+  formatNodeWarning,
   formatPluginIncompatibleReason,
   isDshUpgradeTerminalPhase,
   parseDshUpgradeCheckState,
@@ -59,6 +60,23 @@ describe('DSH upgrade response parsing', () => {
       reason: 'host-version-unavailable',
       capability: { supported: false, reason: 'host-version-unavailable' },
     }))).toMatchObject({ status: 'unsupported', reason: 'host-version-unavailable' })
+    expect(parseDshUpgradeCheckState(checkBody({
+      warning: 'node-incompatible',
+      nodeRange: '^24.22.3 || >=26.13.1',
+      nodeVersion: 'v24.15.0',
+    }))).toMatchObject({
+      status: 'available', warning: 'node-incompatible',
+      nodeRange: '^24.22.3 || >=26.13.1', nodeVersion: 'v24.15.0',
+    })
+  })
+
+  it('formats the soft Node warning with official range, current version and non-blocking semantics', () => {
+    const text = formatNodeWarning({ nodeRange: '^24.22.3 || >=26.13.1', nodeVersion: 'v24.15.0' })
+    expect(text).toContain('^24.22.3 || >=26.13.1')
+    expect(text).toContain('v24.15.0')
+    expect(text).toContain('官方声明')
+    expect(text).toContain('仍可升级')
+    expect(text.length).toBeLessThan(130)
   })
 
   it('sanitizes journal records and drops malformed ones', () => {

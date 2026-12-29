@@ -2,8 +2,8 @@
  * DSH host upgrade service ("DeepSeek Harness 升级").
  *
  * Checks the registry for a newer official `@deepseek-ai/dsh` release, runs
- * safety gates (plugin compatibility range, target Node engine, rollback
- * availability, restart capability), and starts a detached worker that
+ * safety gates (plugin compatibility range, rollback availability, restart
+ * capability, plus a non-blocking `engines.node` advisory), and starts a detached worker that
  * performs the global install, launches the replacement server, verifies it
  * through the auth plugin's own public endpoint, and rolls back on failure.
  *
@@ -74,7 +74,6 @@ export type DshUpgradeReason =
   | 'linked_install'
   | 'unmanaged_install'
   | 'plugin-incompatible'
-  | 'node-incompatible'
   | 'rollback-unavailable'
   | 'target-unavailable'
   | 'restart_in_progress'
@@ -114,6 +113,12 @@ export interface DshUpgradeCheckState {
   /** Effective compatibility ranges declared by this plugin. */
   dshRanges?: string[]
   pluginVersion?: string
+  /**
+   * Soft, non-blocking advisory (`node-incompatible` = running Node is outside
+   * the target's declared `engines.node`). Upgrade remains allowed; UI shows
+   * `nodeRange` / `nodeVersion` with an explanation before confirming.
+   */
+  warning?: 'node-incompatible'
   nodeRange?: string
   nodeVersion?: string
   registries?: string[]
@@ -737,11 +742,9 @@ export class DshUpgradeService {
         ...(evaluation.reason === undefined ? {} : { reason: evaluation.reason }),
         message: evaluation.reason === 'plugin-incompatible'
           ? `DSH ${target.version} is outside this plugin's declared compatibility range`
-          : evaluation.reason === 'node-incompatible'
-            ? `DSH ${target.version} requires Node ${evaluation.nodeRange ?? 'a different version'}`
-            : evaluation.reason === 'rollback-unavailable'
-              ? `the running DSH ${current} is not available in the registry, so automatic rollback cannot be guaranteed`
-              : `DSH ${target.version} is not available in the registry`,
+          : evaluation.reason === 'rollback-unavailable'
+            ? `the running DSH ${current} is not available in the registry, so automatic rollback cannot be guaranteed`
+            : `DSH ${target.version} is not available in the registry`,
         ...common,
         ...(evaluation.dshRanges !== undefined
           ? { dshRanges: evaluation.dshRanges }
@@ -749,16 +752,23 @@ export class DshUpgradeService {
             ? { dshRanges: [...this.options.pluginDshRanges] }
             : {}),
         ...(evaluation.pluginVersion === undefined ? {} : { pluginVersion: evaluation.pluginVersion }),
-        ...(evaluation.nodeRange === undefined ? {} : { nodeRange: evaluation.nodeRange }),
-        ...(evaluation.reason === 'node-incompatible'
-          ? { nodeVersion: this.options.nodeVersion ?? process.version }
-          : {}),
         ...(pluginFix ?? {}),
         ...upgrade,
       }
     }
     this.lastTarget = { version: target.version, registry: best.registry, channel: target.channel }
-    return { status: 'available', ...common, ...upgrade }
+    return {
+      status: 'available',
+      ...common,
+      ...(evaluation.warning === 'node-incompatible'
+        ? {
+            warning: 'node-incompatible' as const,
+            ...(evaluation.nodeRange === undefined ? {} : { nodeRange: evaluation.nodeRange }),
+            nodeVersion: this.options.nodeVersion ?? process.version,
+          }
+        : {}),
+      ...upgrade,
+    }
   }
 
   /** Cheap runtime status used while reconnecting after the restart. */
