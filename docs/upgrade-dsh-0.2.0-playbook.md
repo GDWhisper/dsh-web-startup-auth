@@ -586,3 +586,50 @@ typecheck 0 错 / **401/401** / `npm run build` 通过；`lib/client.js` 与入�
 **源码零改动、无需适配、无需发版**；按 `docs/release-guide.md`，纯 lockfile/文档变动**只推 `main`、不打 tag**。
 
 **运维提示**：升级全局 dsh 前先 `dsh web stop`。若在旧 `dsh web` 进程仍在运行时执行 `npm i -g @deepseek-ai/dsh@…`，npm 会原地替换全局包目录，旧进程热重载撞上半替换状态会刷出大量 `disabling profile plugin row … ENOENT`（内存插件树残缺），随后尝试启动新实例又会因端口被旧进程占用报 `EADDRINUSE`；先停旧实例再升级/启动即可避免。0.3.0 稳定版发布后再按发版流程复核。
+
+---
+
+## bump 与适配复核（2026-12-29，0.4.0-rc.1）
+
+**触发背景**：npm `next` 与 `latest` 均已从 `0.3.0-rc.5` 推进到 **`0.4.0-rc.1`**（发布于 2026-12-26，`alpha` = `0.4.0-alpha.3`）。用户在新加的网页「DSH 升级」卡片看到 `plugin-incompatible` 拦截。本机仓库存在上一会话未提交的远程 DSH 升级功能改动（基线版本号 `0.2.2`、原 581 测试），本次改动在其上叠加，改前工作区完整快照备份在 `/tmp/dsh-auth-before-04-snapshot`（临时路径，不入库）。本次**只做适配与回滚加固，未提交 commit、未打 tag、未 `npm publish`**。
+
+### 1. 官方升级指南核对（遵循 `dsh-doc/references/upgrading.md` 的相邻目录规则）
+
+起点是精确版本 `0.3.0-rc.5`，目标 `0.4.0-rc.1`。按「`v<T>` 目录描述从 `vT` 到其下一个版本」的规则，适用目录为 `v0.4.0-alpha.1`、`v0.4.0-alpha.2`、`v0.4.0-alpha.3`（`v0.3.0-rc.4` 等更早目录描述的是进入 rc.5 之前的变更，已在当前 0.3.0-rc.5 基线中生效——例如 `credentials-required-at-startup` 已实测在 0.3.0-rc.5 上生效）。索引来自 0.4.0-rc.1 npm tarball 内 `docs/upgrade-guide/README.md`。
+
+**已读 `guide.zh.md` 并逐项核对的指南**：
+- `v0.4.0-alpha.1/workspace-environment` 与 `v0.4.0-alpha.1/workspace-identity-by-id`：**与远程升级的回滚直接相关**（与本插件代码 API 无关）。0.4 把 `<DSH_HOME>/storages/workspace.json` 和 `schedule.json` 升为 `version`（`unit.version`）3，旧版以 `version-mismatch` 拒绝；0.4 下运行过一轮的会话日志写入 `environment/change` 事件，0.3 拒绝。官方要求回退前备份、回退时还原这两个文件——直接催生了本次 worker 的存储备份/恢复加固；会话日志不随文件回滚的残余限制已写入 `docs/agent/dsh-upgrade.md`「仍存风险」。
+- `v0.4.0-alpha.1/cordis-event-options`：`ctx.on()` 第三参布尔简写删除（选项对象仍兼容）。本插件全仓唯一 `ctx.on` 在 `src/auth.ts`（`ctx.on('connection/request', async (...) => ...)`，2 参数）→ 不受影响。
+- `v0.4.0-alpha.1/cordis-associate-colon`：关联服务键 `.` 改 `:`（如 `connection.authentication` → `connection:authentication`，属性访问 `ctx.connection.authentication` 不变，旧点号键仍有兼容层）。本插件源码不含 `connection.authentication` 键字符串（grep 验证）→ 不受影响。
+- `v0.4.0-alpha.2/cordis-std-timer`：`timer` 服务键改 `std:timer`、`ctx.timer` → `ctx.std.timer`。本插件不 `inject` `timer`、不用 `ctx.timer`（直接用 `node:timers`/全局 `setTimeout`/`setInterval`）→ 不受影响。
+- `v0.4.0-alpha.2/agent-loop-create`：`ctx.agentLoop.create()` → `ctx.agents.create()`。本插件不调用 `agentLoop.create` 或 `ctx.agents`（grep 验证）→ 不受影响。
+
+**只看索引摘要并判定跳过（不适用于本插件触及的面）的指南**：
+- `v0.4.0-alpha.3/llm-type-map-declarations`：插件不在 `dsh-llm` 上声明类型映射（无 `dsh-llm` 依赖/导入）。
+- `v0.4.0-alpha.2/client-commands` 与 `input-trigger`：针对自定义替换内置组合（custom Web compositions）的加载顺序；本插件通过 `cordis.patch.yml` 叠加在 stock `@deepseek-ai/dsh-web-app` 之上，不自定义 composition 的这两个行。
+- `v0.4.0-alpha.2/conversation-scroll-marks`、`v0.4.0-alpha.2/forge-domain-services`（及 forge 相关条目）、`transcript-width-variables`、`session-fork-options`、`session-persistence-*`、`session-directories`、`subagent-*`、`compaction-*`、`worktree-*`、`ssh-*`、`tool-registry-*`、`cua-*`、`explicit-hostid-workspace-files`：分别属于聊天滚动/Forge 域、会话 fork 与持久化/子代理/压缩/worktree/SSH/工具注册/CUA/Workspace Files RPC 等本插件不 import、不 inject、不调用也不读写的接口面（本插件只碰 `webServer` 路由/resource 包装、`webStartup` 服务与 `connection` 行 patch、`credentials` 只读 secret、`pluginManager.registries()` 读取与 `settings.section` slot）。`Workspace.path`/`status()` 被删不影响本插件（不 import `@deepseek-ai/dsh-workspace` 的 `Workspace` 类型/实例 API，存储备份直接按文件系统读写）。
+
+### 2. 包源码 diff 观察哨（0.3.0-rc.5 安装树 vs 0.4.0-rc.1 官方 tarball / 完整安装树）
+
+- **零功能差异（对本插件）**：`dsh-web-app` 的 `src/startup.ts`、`src/public-url.ts`、`cordis.patch.yml` 的 `connection` 行（`inject: [webStartup]`、`trustedHosts: !!js ctx.webStartup.trustedHosts`）与 `webserver` 行形状；`dsh-host-webserver/src/index.ts`（仅 doc 注释精简与 `IndexInjection` 类型移到 `src/types.ts` 再导出）；`dsh-host-authentication-token` 的 `src/browser-auth.ts` 与其余 `src/`（仅 `src/index.ts` 的 `inject` 数组把 `connection.authentication` 改成 `connection:authentication`）；`dsh-client-connection` 的 `src/api-request-trust.ts`（注释 only）与 `src/index.ts`/`src/rpc-host.ts`/`src/authentication.ts`（仅内部服务键 `connection:authentication` 冒号化）；`webserver/authorize` bail 监听语义（trust 403、`anonymous` 直接 allow、`required` 走认证）逐行未变；`dsh-host-frontend-static`（fallback `auth` 选择器 index=`required`、其它=`anonymous` 未变）；`settings.section` 的 `slots.ts`（注释 only）；`parseDshClient` 的 `dsh.client` 字段（`platform`/`inject`/`external`/`immediately` 未变）；`dsh-cmdline/src/index.ts`（注释 only）与 `dsh-credentials/src`（零 diff）；`pluginManager.registries()`（`plugin-manager` 仅 `OPTIONAL_BUNDLES` 比较写法 2 行代码变化）。
+- **`app-boot` 版本门槛语义未变**：`unmetRequirements` 仍是 `engines.dsh` 存在时只按它裁决，否则遍历全部 `@deepseek-ai/dsh` 与 `@deepseek-ai/dsh-*` 的 `peerDependencies`（`semver.satisfies(..., { includePrerelease: true })`，`optional` meta 不豁免；`workspace:^|~|*` 按 runtimeVersion 替换，本插件无此写法）。0.4 新增 `dsh plugin allow-version` 的精确版本对豁免（`exemptions`），默认空，不影响正常包。
+- **`profileContext` 新增字段**：`runtimeVersion`（运行 dsh 版本，0.4 由 launcher 注入；0.3.0-rc.5 无此字段）与 `telemetryModeEnv`；`installAnchor` 与 `home`（= `resolveDshHome()`）保持。因此 `readHostVersion` 用 `runtimeVersion` 优先、`installAnchor` 读包版本兜底，两个时代都实测返回正确 `hostVersion`。
+- **`client-modules` 结构调整（内部重构）**：`client/manifest.ts` 的 `parseDshClient` 等移到新 `src/protocol.ts`、boot 注入移到 `boot-graph.ts`；组合 bundle URL 仍是 `/plugins/??<pkg1>/client.js,...&rev=...` 经 `prefix` 路由 `/plugins` 提供（不是 `/plugins/<pkg>/client.js` 直连路径——直连路径本来就不存在，带 `rev` 的合并 URL 才是真相）。实测 SPA `<link rel="preload">` 与 `<script src>` 中正确包含 `dsh-web-startup-auth/client.js`。
+- **Node 版本要求上调**：`@deepseek-ai/dsh@0.4.0-rc.1` 的 `engines.node` 为 **`^24.22.3 || >=26.13.1`**；复核发现 **`@deepseek-ai/dsh@0.3.0-rc.5` 的 `engines.node` 同样已经是这个范围**（当前线上 3080 跑在 Node v24.15.0 只是 npm 默认不强制 `engine-strict` 且宿主运行时未硬性拒绝）。这解释了为什么远程升级卡片在放宽 peer 后一定会遇到第二道 `node-incompatible` 闸门。
+- **存储格式版本盘点**：全量对比 0.3.0-rc.5 与 0.4.0-rc.1 的 persistence schema catalog，只有 `workspace`（v2→v3）与 `schedule`（v2→v3）存储域升版本（`session-projection-cache` 域版本保持 `7`，其 `per-record` 目录为缓存）。上游存储封装外层是 `unit: { name, version }` + `global` + `tables`（`dsh-storage-json` `single` 布局，root 来自 `dsh-base/cordis.patch.yml` 的 `!!js dshHomePath('storages')`）。**实测发现 workspace 域懒打开**：0.4 服务启动且 `/api/auth/about` 健康后 `workspace.json` 仍是 `unit.version: 2`，懒迁移风险已如实写入 `dsh-upgrade.md`。
+
+### 3. 依赖与 lock 变更
+
+- `dependencies`：`@deepseek-ai/dsh-cmdline`、`@deepseek-ai/dsh-credentials`、`@deepseek-ai/dsh-host-webserver` 由 `^0.3.0-rc.1` → `^0.4.0-rc.1`；`devDependencies` 的 `dsh-client-ui-settings`、`dsh-client-ui-slots` 同步 → `^0.4.0-rc.1`。
+- `peerDependencies["@deepseek-ai/dsh"]`：`>=0.1.7-rc.1 <0.5.0-0`（`tests/package-manifest.spec.ts` 与 `tests/plugin-manifest.spec.ts` 已钉死；`tests/package-manifest.spec.ts` 额外断言不含裸 `<0.5.0`）。`cordis` peer 保持 `^4.0.1`（覆盖 4.3.0），`schemastery` 保持 `^3.18.1`（覆盖 3.21.0）。`package.json` 版本号保持 `0.2.2`（未发版）。
+- **lock 踩坑**：直接 `npm install` 报 `ERESOLVE`（旧 lock 和旧 `node_modules` 里的 `cordis@4.2.1` / `ui-settings@0.3.0-rc.5` 参与解析，与 0.4 包要求的 `cordis ~4.3.0` 冲突）。仅删 lock 不够（npm 仍参考现存 `node_modules`），必须**删掉 lock 并把 `node_modules` 移走后在干净目录重新 `npm install`**（旧 lock 备份在 `/tmp/package-lock.before-04.json`），全新解析到 `cordis 4.3.0` / `schemastery 3.21.0`。
+
+### 4. 验证结论
+
+- `npm run typecheck` 0 错；`vitest run tests` **603/603**（审核后）；`npm run build` 通过；`npm pack` 的 `prepack`（typecheck + test + build）全链路通过，产物 `lib/` 已重建且 `lib/dsh-upgrade-worker.js` 等独立入口齐全。
+- 双时代隔离实例实机（0.4.0-rc.1 与 0.3.0-rc.5 同 tarball、`0.0.0.0` 与 `::` 双栈）全绿；真实 HTTP `apply` 从 0.3.0-rc.5 升到 0.4.0-rc.1 成功；真实 worker 失败回滚完成真实包重装 + `workspace.json` 从 v3 逐字节恢复回 v2 + 拉起真实 0.3.0-rc.5 成功。详细探针数值与临时环境说明见 `docs/agent/dsh-upgrade.md`「代码与测试地图」。
+- 本机生产实例（PID 2386361，3080 端口，`~/.dsh`）全程未重启、未改包、未写数据；隔离测试进程均已确认退出。要让本机网页卡片真正升 0.4，仍需先把本机 Node 升到 `^24.22.3 || >=26.13.1` 并在新 Node 下重启 `dsh web`（并需发布/安装支持 0.4 的新插件版本才能让普通 npm 安装用户跨过 `plugin-incompatible`）。
+
+### 5. 独立只读审核门禁结论（2026-12-29）
+
+独立 review 子智能体（未参与本次实现）对照接手前快照 `/tmp/dsh-auth-before-04-snapshot` 的精确 diff 与 0.3.0-rc.5 / 0.4.0-rc.1 上游源码审核：结论 **无 Blocker / High**；它独立在 `/tmp` 重编译比对 `lib/` 全部服务端 `.js` 与 `client.js` 逐字节一致、跑 typecheck 与单测全过，并把 tests 纳入临时 tsc 检查确认新增/改动测试 mock 签名 0 类型错误（唯一报错为基线未触碰的 `tests/runtime-state.spec.ts:600` `TS1487` 八进制转义序列，未擅自改动超范围文件）。审核提出 2 Medium + 2 Low + 1 Nit，本次全部修复并补回归测试（测试从 593 增至 **603**，typecheck 0 错），随后 `npm run build` 重建并用最终 `lib/dsh-upgrade-worker.js` 重跑真实 npm 回滚 E2E（`workspace.json` v3→v2 逐字节还原、目标新建 `schedule.json` 移入 `deferred/` 完整保留、拉起真实 0.3.0-rc.5 通过 `hostVersion` 探针）再次通过。

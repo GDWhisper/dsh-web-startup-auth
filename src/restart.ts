@@ -107,6 +107,12 @@ export interface RestartControllerDeps {
     message: string
     meta?: Record<string, string | number | boolean>
   }) => void
+  /**
+   * Optional external operation lock. When it reports true (a DSH host
+   * upgrade is in progress), restart and stop are refused so the upgrade
+   * worker is the only process orchestrating the exit.
+   */
+  isBlocked?: () => boolean
 }
 
 export interface RestartController {
@@ -718,6 +724,11 @@ export function createRestartController(deps: RestartControllerDeps): RestartCon
       return
     }
 
+    if (deps.isBlocked?.() === true) {
+      sendJson(res, 409, { error: 'dsh_upgrade_in_progress' })
+      return
+    }
+
     if (restarting) {
       sendJson(res, 409, { error: 'already_restarting', bootId })
       return
@@ -842,6 +853,11 @@ export function createRestartController(deps: RestartControllerDeps): RestartCon
     const webStartup = deps.getWebStartup()
     if (!isSameOriginRequest(req, webStartup?.publicUrl, deps.getProtocol?.())) {
       sendJson(res, 403, { error: 'forbidden_origin' })
+      return
+    }
+
+    if (deps.isBlocked?.() === true) {
+      sendJson(res, 409, { error: 'dsh_upgrade_in_progress' })
       return
     }
 

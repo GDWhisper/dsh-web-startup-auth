@@ -17,6 +17,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { SESSION_MAX_AGE_CHOICES } from '../session-limits.ts'
 import { readRestartStatus, RestartCard } from './restart-card.tsx'
 import { startUpdatePrefetch, UpdateCard } from './update-card.tsx'
+import { DshUpgradeCard, startDshUpgradePrefetch } from './dsh-upgrade-card.tsx'
 import { LogsCard } from './logs-card.tsx'
 
 /**
@@ -175,6 +176,7 @@ const takeSlideVerificationPrefetch = startPrefetch(readSlideVerification)
 const takeAboutPrefetch = startPrefetch(readAbout)
 const takeRestartStatusPrefetch = startPrefetch(readRestartStatus)
 const takeUpdatePrefetch = startUpdatePrefetch()
+const takeDshUpgradePrefetch = startDshUpgradePrefetch()
 
 /**
  * The account state behind the tab.
@@ -1654,14 +1656,16 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
   const [authBusy, setAuthBusy] = useState(false)
   const [restartBusy, setRestartBusy] = useState(false)
   const [updateBusy, setUpdateBusy] = useState(false)
+  const [dshUpgradeBusy, setDshUpgradeBusy] = useState(false)
   const [restartAttention, setRestartAttention] = useState(false)
   const [hasUpdate, setHasUpdate] = useState(false)
+  const [hasDshUpdate, setHasDshUpdate] = useState(false)
   const [activeTab, setActiveTab] = useState<SettingsTabId>('account')
   const accountTabRef = useRef<HTMLButtonElement | null>(null)
   const systemTabRef = useRef<HTMLButtonElement | null>(null)
   const logsTabRef = useRef<HTMLButtonElement | null>(null)
   const flashTimerRef = useRef<number | undefined>(undefined)
-  const busy = authBusy || restartBusy || updateBusy
+  const busy = authBusy || restartBusy || updateBusy || dshUpgradeBusy
   const [notice, setNotice] = useState<Notice | undefined>(undefined)
   const [confirmingSignOut, setConfirmingSignOut] = useState(false)
   /** Which edit form (if any) is expanded; both start collapsed. */
@@ -1918,7 +1922,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
           onClick={() => setActiveTab('system')}
         >
           <span>更新与服务</span>
-          {hasUpdate && (
+          {(hasUpdate || hasDshUpdate) && (
             <span className="dsh-wsa-tab-new" aria-label="有可用更新">NEW</span>
           )}
           {restartAttention && (
@@ -2393,6 +2397,13 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
           onBusyChange={setUpdateBusy}
           onRestartAttention={setRestartAttention}
           onUpdateAvailable={setHasUpdate}
+        />
+
+        <DshUpgradeCard
+          takePrefetch={takeDshUpgradePrefetch}
+          disabled={busy}
+          onBusyChange={setDshUpgradeBusy}
+          onUpdateAvailable={setHasDshUpdate}
         />
 
         <RestartCard

@@ -81,6 +81,12 @@ export interface RestartControllerDeps {
         message: string;
         meta?: Record<string, string | number | boolean>;
     }) => void;
+    /**
+     * Optional external operation lock. When it reports true (a DSH host
+     * upgrade is in progress), restart and stop are refused so the upgrade
+     * worker is the only process orchestrating the exit.
+     */
+    isBlocked?: () => boolean;
 }
 export interface RestartController {
     readonly bootId: string;

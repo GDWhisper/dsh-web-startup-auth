@@ -17,6 +17,52 @@ export interface PluginManifest {
     /** Browsable http(s) URL folded from `repository.url`. */
     repository?: string;
 }
+export interface PluginDshCompatibility {
+    /** Effective DSH ranges when the manifest is readable and declares a constraint. */
+    ranges?: string[];
+    /** Set when this plugin's own manifest cannot supply a compatibility range. */
+    error?: string;
+}
+/**
+ * Extract a manifest's effective DSH compatibility ranges using the host
+ * loader's rule: own `engines.dsh` decides alone (non-string/blank rejects all
+ * versions), otherwise every `@deepseek-ai/dsh*` peer range. Returns undefined
+ * when no constraint is declared.
+ */
+export declare function extractManifestDshRanges(manifest: unknown): string[] | undefined;
+/**
+ * Parse the manifest's effective DSH compatibility constraint exactly like the
+ * host loader decides it: `engines.dsh` alone when present (a non-string or
+ * blank value rejects every version), otherwise every `@deepseek-ai/dsh` /
+ * `@deepseek-ai/dsh-*` peer range.
+ *
+ * Unlike the loader, this plugin's upgrade gate treats a manifest that cannot
+ * name the package or declares no DSH constraint as an error instead of
+ * "accept every host". The upgrade channel must fail closed when its only
+ * compatibility boundary is unreadable.
+ * @param text - the raw `package.json` text.
+ * @returns ranges, or a reason the manifest cannot bound upgrades.
+ */
+export declare function parsePluginDshCompatibility(text: string): PluginDshCompatibility;
+/**
+ * Resolve the running DSH host version for the about/health endpoint:
+ * `profileContext.runtimeVersion` when the launcher provides it (0.4+), else
+ * the launcher manifest referenced by `profileContext.installAnchor` (0.3).
+ */
+export declare function readHostVersion(options: {
+    runtimeVersion?: unknown;
+    installAnchorPath?: string;
+}): string | undefined;
+/**
+ * Best-effort range reader for callers that only need the array (tests and
+ * diagnostics). The upgrade gate uses `readPluginDshCompatibility()` so an
+ * unreadable manifest blocks instead of silently removing the gate.
+ */
+export declare function parsePluginDshRanges(text: string): string[] | undefined;
+/** Read this package's DSH compatibility verdict from its manifest. */
+export declare function readPluginDshCompatibility(): PluginDshCompatibility;
+/** Read this package's DSH compatibility ranges from its manifest; never throws. */
+export declare function readPluginDshRanges(): string[] | undefined;
 /**
  * Read this package's manifest.
  *

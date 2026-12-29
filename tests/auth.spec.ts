@@ -34,6 +34,8 @@ import { MAX_ANSWER_Y, TOLERANCE } from '../src/slider/challenge.ts'
 let authFile: string
 let authDir: string
 let savedEventLogFile: string | undefined
+let savedUpgradeFile: string | undefined
+let savedUpgradeLogFile: string | undefined
 
 beforeEach(() => {
   authDir = mkdtempSync(join(tmpdir(), 'dsh-web-auth-'))
@@ -41,6 +43,10 @@ beforeEach(() => {
   process.env.DSH_WEB_AUTH_FILE = authFile
   savedEventLogFile = process.env.DSH_WEB_EVENT_LOG_FILE
   process.env.DSH_WEB_EVENT_LOG_FILE = join(authDir, 'web-auth-events.jsonl')
+  savedUpgradeFile = process.env.DSH_WEB_UPGRADE_FILE
+  savedUpgradeLogFile = process.env.DSH_WEB_UPGRADE_LOG_FILE
+  process.env.DSH_WEB_UPGRADE_FILE = join(authDir, 'web-dsh-upgrade.json')
+  process.env.DSH_WEB_UPGRADE_LOG_FILE = join(authDir, 'web-dsh-upgrade.log')
   // The limiters are module-global, so without this every test would inherit
   // the failures of the ones before it — and the aggregate counter would trip
   // somewhere in the middle of the file.
@@ -51,6 +57,10 @@ afterEach(() => {
   delete process.env.DSH_WEB_AUTH_FILE
   if (savedEventLogFile === undefined) delete process.env.DSH_WEB_EVENT_LOG_FILE
   else process.env.DSH_WEB_EVENT_LOG_FILE = savedEventLogFile
+  if (savedUpgradeFile === undefined) delete process.env.DSH_WEB_UPGRADE_FILE
+  else process.env.DSH_WEB_UPGRADE_FILE = savedUpgradeFile
+  if (savedUpgradeLogFile === undefined) delete process.env.DSH_WEB_UPGRADE_LOG_FILE
+  else process.env.DSH_WEB_UPGRADE_LOG_FILE = savedUpgradeLogFile
   rmSync(authDir, { recursive: true, force: true })
 })
 
@@ -1750,6 +1760,19 @@ describe('resource-form routes and fallback (dsh 0.2.2+)', () => {
       '/api/plugin-update/check',
       '/api/plugin-update/notes',
       '/api/plugin-update/apply',
+    ]) {
+      expect(byPath.get(path)?.auth).toBe('required')
+    }
+  })
+
+  it('registers the DSH host upgrade routes behind the required auth policy', () => {
+    const { routes } = fakeWebAuthContext('0.0.0.0')
+    const byPath = new Map(routes.map((route) => [route.path, route as WebRoute & { auth?: string }]))
+    for (const path of [
+      '/api/dsh-upgrade/check',
+      '/api/dsh-upgrade/status',
+      '/api/dsh-upgrade/apply',
+      '/api/dsh-upgrade/ack',
     ]) {
       expect(byPath.get(path)?.auth).toBe('required')
     }

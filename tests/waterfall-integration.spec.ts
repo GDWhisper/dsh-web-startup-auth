@@ -88,18 +88,28 @@ function sessionCookie(username: string): string {
 
 let authDir: string
 let savedEventLogFile: string | undefined
+let savedUpgradeFile: string | undefined
+let savedUpgradeLogFile: string | undefined
 
 beforeEach(() => {
   authDir = mkdtempSync(join(tmpdir(), 'dsh-web-auth-int-'))
   process.env.DSH_WEB_AUTH_FILE = join(authDir, 'web-auth.json')
   savedEventLogFile = process.env.DSH_WEB_EVENT_LOG_FILE
   process.env.DSH_WEB_EVENT_LOG_FILE = join(authDir, 'web-auth-events.jsonl')
+  savedUpgradeFile = process.env.DSH_WEB_UPGRADE_FILE
+  savedUpgradeLogFile = process.env.DSH_WEB_UPGRADE_LOG_FILE
+  process.env.DSH_WEB_UPGRADE_FILE = join(authDir, 'web-dsh-upgrade.json')
+  process.env.DSH_WEB_UPGRADE_LOG_FILE = join(authDir, 'web-dsh-upgrade.log')
 })
 
 afterEach(() => {
   delete process.env.DSH_WEB_AUTH_FILE
   if (savedEventLogFile === undefined) delete process.env.DSH_WEB_EVENT_LOG_FILE
   else process.env.DSH_WEB_EVENT_LOG_FILE = savedEventLogFile
+  if (savedUpgradeFile === undefined) delete process.env.DSH_WEB_UPGRADE_FILE
+  else process.env.DSH_WEB_UPGRADE_FILE = savedUpgradeFile
+  if (savedUpgradeLogFile === undefined) delete process.env.DSH_WEB_UPGRADE_LOG_FILE
+  else process.env.DSH_WEB_UPGRADE_LOG_FILE = savedUpgradeLogFile
   rmSync(authDir, { recursive: true, force: true })
 })
 

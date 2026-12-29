@@ -1,6 +1,6 @@
 # 设置面板「远程&认证」标签页（前端插件 + UI 行为）
 
-> 覆盖：前端插件机制在本项目的落地、slot 注册、导航图标 DOM 替换、分段子标签页布局与 `<style>` 注入、暗黑模式 token、后端读的预取与未知态闸门、账号四态、插件升级区块（含 `NEW` 挂牌）、服务控制区块、页底插件信息条（版本/仓库）。通用前端插件知识见 `dsh-plugin-basics.md`。
+> 覆盖：前端插件机制在本项目的落地、slot 注册、导航图标 DOM 替换、分段子标签页布局与 `<style>` 注入、暗黑模式 token、后端读的预取与未知态闸门、账号四态、插件升级区块（含 `NEW` 挂牌）、DSH 本体升级卡片（后台 worker 握手、重连轮询与终态横幅）、服务控制区块、页底插件信息条（版本/仓库）。通用前端插件知识见 `dsh-plugin-basics.md`。
 
 ## 机制总览
 
@@ -12,7 +12,7 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 - **必须插「包根行」**：`ClientModuleRegistry` 按 loader entry 的 `name`（patch 里 insert 的 `name` 字段）当包名去解析 `package.json` 读 `dsh.client`，所以 `cordis.patch.yml` 里除了 `remote-web-startup`/`web-auth` 两个子路径行，还插了一条 **`- id: dsh-web-startup-auth / name: dsh-web-startup-auth`**（纯包名）。删掉它标签页就不会出现。`src/index.ts` 的空 `apply()` 就是为这个包根行存在的（模仿 `ui-settings` 的 node half）。
 - `lib/client.js` 由 `tsdown`（`tsdown.config.ts`，模仿 harness 的 `clientBundle` preset）打包，格式为 `window.__ModuleLoader__.load({ id, factory })`；`react`/`@deepseek-ai/cordis`/`ui-slots` 保持 external（loader 模块表提供），其余依赖内联。
 - 组件 props 必须匹配 `PropsRuntime<'settings.section'>`（owner share 是 `{ close }`），不能用裸 `SettingsSectionOwnerProps`。
-- 前端插件：单层插件 `inject: ['slots']`（等 slots 服务就绪）直接注册「远程&认证」标签页；标签页调 `/api/auth/*`、`/api/plugin-update/*`、`/api/remote/restart*`、`/api/remote/stop` 与 `/api/remote/logs` 走普通 `fetch`，不走 connection RPC。**镜像/持久化侧无需本插件处理**（远程 mirror host 化由 tapIndex 的 `__DSH_TRANSPORT__.ownsHost` hook 承担，见 `native-auth-bridge.md`「浏览器端 scope gate」）。
+- 前端插件：单层插件 `inject: ['slots']`（等 slots 服务就绪）直接注册「远程&认证」标签页；标签页调 `/api/auth/*`、`/api/plugin-update/*`、`/api/dsh-upgrade/*`、`/api/remote/restart*`、`/api/remote/stop` 与 `/api/remote/logs` 走普通 `fetch`，不走 connection RPC。**镜像/持久化侧无需本插件处理**（远程 mirror host 化由 tapIndex 的 `__DSH_TRANSPORT__.ownsHost` hook 承担，见 `native-auth-bridge.md`「浏览器端 scope gate」）。
 - **0.1.2 客户端类型变化**：`@deepseek-ai/dsh-client-runtime` 包（旧 `ClientContext` 来源）已被上游删除，客户端插件直接 `import type { Context } from '@deepseek-ai/cordis'`（cordis 代理在运行时按服务名取属性）；`slots`/`settingsScope` 等 Context 成员的类型合并由消费方的 assembly 包提供，本插件用**窄结构断言**读取（见 `src/client/index.tsx` 注释）而不声明 merge，避免依赖未安装的类型包。
 - 改了 `cordis.patch.yml` 或前端插件后**必须重启 `dsh web`**（patch 按包名缓存、不热加载）。
 
@@ -54,6 +54,18 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 - **前端**：`startUpdatePrefetch()` 与其余读一样在模块顶层预取（见上「预取」节）；`PluginUpdateClient` 做 10min TTL、共享 in-flight、`applying` 防重入与 `generation` 丢弃晚到 check；网络中断（响应未到）落 `restart-required` 并清 `installed`，而 400/403/415/503 等预检拒绝落 `failed`/`unsupported`，不误判成「可能已装上」。发布说明按 `---` 选中文/英文半，用 React 元素做极简 markdown 渲染（仅 http(s) 链接，**禁止 `dangerouslySetInnerHTML`**）。当 `state.status === 'available'` 时，通过 `onUpdateAvailable(true)` 通知父组件在「更新与服务」标签旁显示 **`NEW` 挂牌**。
 - **升级后联动**：`applied` / `restart-required` 时给紧邻的 `<RestartCard>` 传入 `attention={true}`（警示边框 + 警示横幅「插件已更新，请点击『重启 dsh web』使新版本生效」并在「更新与服务」标签旁显示琥珀色圆点），**不自动重启**。`source-install`（含本机 `link:` 开发安装）、`managed`、`unsupported` 只展示提示并禁用升级按钮，不触碰本地文件。
 
+## DSH 本体升级卡片（`src/client/dsh-upgrade-card.tsx` + `src/client/dsh-upgrade-store.ts`）
+
+服务端准入闸门、journal、独立 worker 状态机与回滚见 `dsh-upgrade.md`，这里只记前端：
+
+- **显隐与预取**：`startDshUpgradePrefetch()` 在模块顶层预取 `/api/dsh-upgrade/check`，首个挂载的卡片一次性消费；重挂载与手动刷新重新请求（与其它读一致）。卡片位于 `<UpdateCard>` 之后、`<RestartCard>` 之前，只有 `available` 才显示确认区与新版本号；`current` 与 `blocked` 正常渲染状态和原因，网络/格式失败显示「无法读取 DSH 更新状态」+ 重试，不用默认值冒充。
+- **状态文案**：`available`（当前/目标版本 + 「确认升级并重启」折叠确认区，说明会全局安装、短暂断连、升级前自动备份存储文件且失败回滚时尝试恢复）、`blocked`（按 `reason` 展示插件不兼容/Node 不兼容/无法回滚/插件清单不可读及对应范围）、`unsupported`（按原因码展示退出模式/随机端口/安装方式限制/宿主 `hostVersion` 不可读 `host-version-unavailable`）、`applying`（「正在升级 DSH 并重启服务…」并自动轮询）、`busy`（重启/停止或插件更新进行中）、`failed`（附消息）。服务端返回的 `upgrade` 终态记录优先于 check 状态呈现为横幅。
+- **NEW 挂牌**：`state.status === 'available'` 时通过 `onUpdateAvailable(true)` 与插件更新共享「更新与服务」标签的 `NEW` 挂牌（父组件 `hasUpdate || hasDshUpdate`）；`onBusyChange` 在 apply 与恢复轮询期间持有整个标签页的 busy 锁，阻止其它卡片插件升级/重启/停止。
+- **确认与恢复轮询**：确认后 `DshUpgradeClient.apply(version)`（10min TTL、共享 in-flight、`generation` 丢弃 apply 开始后晚到的 check、apply 防重入、网络中断返回 unknown 而非假装失败）。收到 202 立即清空可操作区、展示等待文案并持锁，等 `1500ms` 后每 `1500ms` 轮询 `/api/dsh-upgrade/status`：`active: false` 且服务返回 200 后 `window.location.reload()`；与重启轮询一样，网络错/未确认的 401 只置离线标记，不提前刷新；总窗口约 15 分钟，超时释放锁并提示检查升级日志/终端，同时解锁「检查更新」按钮（点击后重置超时状态并可重新进入轮询）。新的 check 状态若为 `applying`（另一浏览器发起或刷新页面遇到）也自动进入同一轮询。
+- **终态横幅**：重载后 `check`/`status` 带终态 `upgrade`（`succeeded` / `rolled-back` / `failed`）时显示对应横幅（成功：新版本已生效；回滚：已恢复旧版本与原因，存储备份恢复成功时技术详情注明已恢复存储文件；失败按 `failure` 字段区分「未执行，未修改文件，需确认服务状态」「未能启动，当前服务未受影响」「新服务未退出且未能自动回滚」「未能恢复旧版本，需人工处理」（含存储恢复失败，详情附备份目录路径及「知道了不会删除备份」提示）「状态未知/中断」，并展示技术原因）；「知道了」调用 `POST /api/dsh-upgrade/ack` 清除 journal 终态并清理 `<journal>.storage-backup` 存储备份目录（**`rollback-failed` 例外**：仅清 journal、返回 `backupRetained: true` 并保留备份目录供人工恢复，完成恢复后由用户手动删除），不影响正在进行的升级（409 时继续轮询/保留横幅）。
+- **阻断原因文案**：`plugin-incompatible` 统一由纯函数 `formatPluginIncompatibleReason(state)`（`src/client/dsh-upgrade-store.ts`）生成：读服务端预检后返回的四种 `pluginFix`：`upgrade-plugin`（服务端按 `UpdateService.check` 同款 registry 顺序选出的候选版本支持目标）才提示「请先在本页升级插件并重启」；`wait-plugin` 明确「npm 当前提供的插件也尚未声明支持…升级插件暂时无法解决」；`source-install`（`link:`/`file:` 本地源码安装，来自 `UpdateService.onlineIneligibilityStatus()`）提示更新插件源码重新构建而非网页升插件；`unknown` 给中性指引。四种文案均由 `tests/client-dsh-upgrade.spec.ts` 钉死，不再无条件让用户升级插件。`node-incompatible` 提示目标 `nodeRange` 与当前 `nodeVersion`，并说明须升级 Node 后在新 Node 下重启 `dsh web`（nvm 下 worker 沿用旧进程 `execPath`）。
+- **测试**：`tests/client-dsh-upgrade.spec.ts` 覆盖 check 节流/共享 in-flight、check 失败、HTTP 202/拒绝/网络中断三种 apply 结果、防重入、apply 开始后丢弃晚到 check、ack 的 cleared/active/failed，以及 `pluginFix`/`backing-up`/`storageRestored` 解析与三态文案；服务端 `tests/dsh-upgrade-routes.spec.ts` 覆盖四路由的 405/415/403/400/409/500 与 `scheduleExitAfterResponse` 的 finish/fallback 单次触发。
+
 ## 服务控制卡片（`src/client/restart-card.tsx`）
 
 「服务控制」卡位于插件信息卡上方，调 `GET /api/remote/restart/status`、`POST /api/remote/restart` 与 `POST /api/remote/stop`（接口安全语义见 `auth-mechanics.md`「路由保护顺序」与「覆盖范围」）。
@@ -74,7 +86,7 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 
 ## 插件信息卡（版本 + 仓库，2026-12-11）
 
-页底「插件信息」卡两行：**版本**（`v` + `package.json` 的 `version`）与**仓库**（GitHub 图标 + 「GitHub」文字的链接，`target="_blank" rel="noopener noreferrer"`，`href` 指向折叠后的完整仓库地址；**地址本身不在界面上明文显示**——长 URL 在 460px 卡里换行难看、和版本号并列只是噪音，识别靠图标与名称，`aria-label` 说明去处）。两个值都由 node 半的 `src/plugin-manifest.ts` 从**本包自己的 `package.json`** 读出，经 `GET /api/auth/about` 交给前端（`{ version, repository }`，manifest 缺哪项就省略哪项）。
+页底「插件信息」卡两行：**版本**（`v` + `package.json` 的 `version`）与**仓库**（GitHub 图标 + 「GitHub」文字的链接，`target="_blank" rel="noopener noreferrer"`，`href` 指向折叠后的完整仓库地址；**地址本身不在界面上明文显示**——长 URL 在 460px 卡里换行难看、和版本号并列只是噪音，识别靠图标与名称，`aria-label` 说明去处）。两个值都由 node 半的 `src/plugin-manifest.ts` 从**本包自己的 `package.json`** 读出，经 `GET /api/auth/about` 交给前端；响应另带可选 `hostVersion`（宿主 DSH 版本，由 `readHostVersion` 从 `profileContext.runtimeVersion` 或 `installAnchor` 的 `package.json` 读取，供 DSH 升级 worker 健康探针核对宿主真实版本，前端插件信息卡忽略该附加字段）。
 
 - **为什么不在前端内联（build-time define）**：这两个值描述的是「这台服务器实际在跑的插件」。内联值来自构建那一刻的 manifest，浏览器缓存旧 `lib/client.js`（或服务端升级后页面未刷新）时会显示旧版本；服务端读文件才是真相。上游 `ui-settings-general` 的 `CurrentVersionRow` 用 `process.env.DSH_CLIENT_VERSION` 内联，是因为它显示的是 **client build 自己的身份**、且 harness 有完整 build record；本插件没有那套记录，服务端读更简单也更准。
 - **读文件的位置**：`new URL('../package.json', import.meta.url)`——`lib/plugin-manifest.js` 上一级即包根；测试导入 `src/plugin-manifest.ts` 时上一级是仓库根，是同一个文件。`readPluginManifest()` **绝不抛错**：读不到文件、或读到的 manifest 的 `name` 不是本包时返回 `{}`，卡片整张不渲染（fail-soft，不拿默认值充数，也不为展示细节拖垮 auth 层）。真正损坏的 `package.json` 会让 Node 在加载模块时就拒绝（它靠这个文件判定模块格式），属于上游 fail-loud，轮不到这里兜。
@@ -96,7 +108,7 @@ DSH 的 SPA 本身就是一组「前端插件」——后端 `ClientModuleRegist
 
 - 简洁页头 + 水平分段控制器（`role="tablist"`，支持 `ArrowLeft` / `ArrowRight` / `Home` / `End` 切换）：**账号与安全** / **更新与服务** / **日志**。三个 `tabpanel` 均通过 `hidden` 常驻挂载（`LogsCard` 仅首次切入时按需发请求），确保打开面板即可消费预取、在「更新与服务」旁立即显示 **`NEW` 挂牌**（有可用更新时）与琥珀色圆点（待重启时），且切换标签不丢失展开状态、已加载日志或重复发请求。
 - 「账号与安全」使用低嵌套平面行布局（左文案 / 右控件），分为「账号」（身份与退出确认气泡、行内展开修改用户名/修改密码）与「认证策略」（本机登录校验、登录拼图验证、会话有效期）。
-- 「更新与服务」整合 `<UpdateCard>` 与 `<RestartCard>`，区分可逆操作（「重启 dsh web」，警示描边）与危险操作（「停止 dsh web」/「退出登录」，红色描边）。
+- 「更新与服务」整合 `<UpdateCard>`、`<DshUpgradeCard>` 与 `<RestartCard>`，区分可逆操作（「重启 dsh web」，警示描边）与危险操作（「停止 dsh web」/「退出登录」，红色描边）；DSH 升级确认与恢复期间整个标签页拿 busy 锁。
 - 「日志」渲染 `<LogsCard>`，展示本插件结构化事件日志并提供级别/来源/时间范围组合筛选、刷新与「加载更多」。
 - 样式通过 `ensureSettingsStyles()` 幂等注入 `<style id="dsh-wsa-settings-styles">`（全部类名前缀 `.dsh-wsa-`，无外部 CSS 文件），提供 `:hover` / `:active` / `:focus-visible` 与过渡反馈。
 

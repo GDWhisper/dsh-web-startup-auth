@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { parsePluginManifest, readPluginManifest, repositoryHref } from '../src/plugin-manifest.ts'
+import {
+  parsePluginDshCompatibility,
+  parsePluginDshRanges,
+  parsePluginManifest,
+  readPluginDshRanges,
+  readHostVersion,
+  readPluginDshCompatibility,
+  readPluginManifest,
+  repositoryHref,
+} from '../src/plugin-manifest.ts'
 
 /**
  * The settings tab's about card links `repository.url`, so these folds are
@@ -116,5 +126,77 @@ describe('readPluginManifest', () => {
       version: manifest.version,
       repository: 'https://github.com/GDWhisper/dsh-web-startup-auth',
     })
+  })
+})
+
+describe('DSH compatibility ranges', () => {
+  it('uses engines.dsh alone when present, even when unusable', () => {
+    expect(parsePluginDshRanges(JSON.stringify({
+      name: 'dsh-web-startup-auth',
+      engines: { dsh: '^0.3.0-rc.1' },
+      peerDependencies: { '@deepseek-ai/dsh': '>=0.1.0' },
+    }))).toEqual(['^0.3.0-rc.1'])
+    expect(parsePluginDshRanges(JSON.stringify({
+      name: 'dsh-web-startup-auth', engines: { dsh: '' },
+    }))).toEqual(['<0.0.0-0'])
+    expect(parsePluginDshRanges(JSON.stringify({
+      name: 'dsh-web-startup-auth', engines: { dsh: 7 },
+    }))).toEqual(['<0.0.0-0'])
+  })
+
+  it('otherwise collects every @deepseek-ai/dsh peer range', () => {
+    expect(parsePluginDshRanges(JSON.stringify({
+      name: 'dsh-web-startup-auth',
+      peerDependencies: {
+        '@deepseek-ai/dsh': '>=0.1.7-rc.1 <0.4.0-0',
+        '@deepseek-ai/dsh-extra': '^0.3.0',
+        '@deepseek-ai/cordis': '^4.0.1',
+        react: '^18.2.0',
+      },
+    }))).toEqual(['>=0.1.7-rc.1 <0.4.0-0', '^0.3.0'])
+    expect(parsePluginDshRanges(JSON.stringify({
+      name: 'dsh-web-startup-auth', peerDependencies: { react: '^18.2.0' },
+    }))).toBeUndefined()
+    expect(parsePluginDshRanges(JSON.stringify({ name: 'someone-else', engines: { dsh: '^0.3.0' } }))).toBeUndefined()
+  })
+
+  it('reads the running package peer range', () => {
+    expect(readPluginDshRanges()).toEqual(['>=0.1.7-rc.1 <0.5.0-0'])
+    expect(readPluginDshCompatibility()).toEqual({ ranges: ['>=0.1.7-rc.1 <0.5.0-0'] })
+  })
+
+  it('reports manifest failures so the upgrade gate can fail closed', () => {
+    expect(parsePluginDshCompatibility('{not json')).toMatchObject({
+      error: expect.stringContaining('not valid JSON'),
+    })
+    expect(parsePluginDshCompatibility(JSON.stringify({ name: 'dsh-web-startup-auth' }))).toMatchObject({
+      error: expect.stringContaining('no DSH compatibility constraint'),
+    })
+    expect(parsePluginDshCompatibility(JSON.stringify({ name: 'someone-else', peerDependencies: { '@deepseek-ai/dsh': '^0.3.0' } }))).toMatchObject({
+      error: expect.stringContaining('does not name'),
+    })
+    expect(parsePluginDshCompatibility(JSON.stringify({
+      name: 'dsh-web-startup-auth',
+      peerDependencies: { '@deepseek-ai/dsh': '>=0.1.7-rc.1 <0.4.0-0' },
+    }))).toEqual({ ranges: ['>=0.1.7-rc.1 <0.4.0-0'] })
+  })
+})
+
+describe('readHostVersion', () => {
+  it('prefers profileContext.runtimeVersion and falls back to the installAnchor package.json', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-host-version-'))
+    try {
+      const anchor = join(dir, 'package.json')
+      writeFileSync(anchor, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0-rc.5' }))
+      expect(readHostVersion({ runtimeVersion: '0.4.0-rc.1', installAnchorPath: anchor })).toBe('0.4.0-rc.1')
+      expect(readHostVersion({ installAnchorPath: anchor })).toBe('0.3.0-rc.5')
+      expect(readHostVersion({ runtimeVersion: 'not-semver', installAnchorPath: anchor })).toBe('0.3.0-rc.5')
+      writeFileSync(anchor, JSON.stringify({ name: 'other', version: '9.9.9' }))
+      expect(readHostVersion({ installAnchorPath: anchor })).toBeUndefined()
+      expect(readHostVersion({ installAnchorPath: join(dir, 'missing.json') })).toBeUndefined()
+      expect(readHostVersion({})).toBeUndefined()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

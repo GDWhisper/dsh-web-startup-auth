@@ -409,6 +409,12 @@ export interface UpdateServiceOptions {
   installExactVersion(version: string, registry?: string): Promise<UpdateInstallResult>
   fetchImpl?: typeof fetch
   now?: () => number
+  /**
+   * Optional external operation lock (a DSH host upgrade). When held, apply
+   * answers `busy` instead of stacking a profile install during the host
+   * replacement.
+   */
+  isBlocked?: () => boolean
 }
 
 /**
@@ -424,6 +430,7 @@ export class UpdateService {
   private readonly installExactVersion: (version: string, registry?: string) => Promise<UpdateInstallResult>
   private readonly fetchImpl: typeof fetch
   private readonly now: () => number
+  private readonly isBlocked?: () => boolean
   private readonly cache = new Map<string, { at: number; target: { version?: string; publishedAt?: string } }>()
   /** Release notes per VERSION, kept apart from the registry cache. */
   private readonly notes = new Map<string, { at: number; notes: PluginReleaseNotes }>()
@@ -437,6 +444,12 @@ export class UpdateService {
     this.installExactVersion = options.installExactVersion
     this.fetchImpl = options.fetchImpl ?? fetch
     this.now = options.now ?? Date.now
+    this.isBlocked = options.isBlocked
+  }
+
+  /** True from the start of a profile install until it settles. */
+  isApplying(): boolean {
+    return this.applying
   }
 
   /** The manager surface plus the disk-version verdict, or a ready-to-return failure state. */
@@ -452,6 +465,16 @@ export class UpdateService {
     } catch (error) {
       return { ok: false, state: { status: 'failed', current: this.currentVersion, message: messageOf(error) } }
     }
+  }
+
+  /**
+   * Why UpdateService cannot upgrade this plugin from a registry (e.g.
+   * 'source-install' for link:/file: installs), or undefined when online
+   * upgrade is supported. Reuses the exact eligibility verdict of check().
+   */
+  async onlineIneligibilityStatus(): Promise<string | undefined> {
+    const eligibility = await this.eligibility()
+    return eligibility.ok ? undefined : eligibility.state.status
   }
 
   private async fetchTarget(base: string): Promise<{ version?: string; publishedAt?: string }> {
@@ -567,6 +590,7 @@ export class UpdateService {
       }
     }
     if (this.applying) return { status: 'applying', current }
+    if (this.isBlocked?.() === true) return { status: 'busy', current }
     this.applying = true
     try {
       const eligible = await this.eligibility()

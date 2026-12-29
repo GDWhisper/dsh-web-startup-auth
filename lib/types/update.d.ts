@@ -142,6 +142,12 @@ export interface UpdateServiceOptions {
     installExactVersion(version: string, registry?: string): Promise<UpdateInstallResult>;
     fetchImpl?: typeof fetch;
     now?: () => number;
+    /**
+     * Optional external operation lock (a DSH host upgrade). When held, apply
+     * answers `busy` instead of stacking a profile install during the host
+     * replacement.
+     */
+    isBlocked?: () => boolean;
 }
 /**
  * Update checks and installs, memoized per registry base.
@@ -156,6 +162,7 @@ export declare class UpdateService {
     private readonly installExactVersion;
     private readonly fetchImpl;
     private readonly now;
+    private readonly isBlocked?;
     private readonly cache;
     /** Release notes per VERSION, kept apart from the registry cache. */
     private readonly notes;
@@ -163,8 +170,16 @@ export declare class UpdateService {
     /** Registry that answered the last `available` check, passed through to apply. */
     private lastTarget?;
     constructor(options: UpdateServiceOptions);
+    /** True from the start of a profile install until it settles. */
+    isApplying(): boolean;
     /** The manager surface plus the disk-version verdict, or a ready-to-return failure state. */
     private eligibility;
+    /**
+     * Why UpdateService cannot upgrade this plugin from a registry (e.g.
+     * 'source-install' for link:/file: installs), or undefined when online
+     * upgrade is supported. Reuses the exact eligibility verdict of check().
+     */
+    onlineIneligibilityStatus(): Promise<string | undefined>;
     private fetchTarget;
     /** One registry's packument, via the 10-minute cache. Throws when unreachable. */
     private targetFor;

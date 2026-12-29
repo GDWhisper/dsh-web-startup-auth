@@ -61,13 +61,13 @@ Replaces the stock [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deeps
     </td>
     <td width="50%" valign="top">
       <b>Settings "Remote &amp; Auth" Tab</b><br />
-      Includes Account &amp; Security, Updates &amp; Service, and Logs sub-tabs for password changes, session lifetime, one-click npm stable updates, structured event log filtering, and running version info (<a href="./docs/agent/settings-section.md">docs</a>).
+      Includes Account &amp; Security, Updates &amp; Service, and Logs sub-tabs for password changes, session lifetime, one-click plugin and DSH host updates, structured event log filtering, and running version info (<a href="./docs/agent/settings-section.md">docs</a>).
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <b>Service Control &amp; CLI</b><br />
-      One-click restart and stop for <code>dsh web</code> with self-respawn and supervisor exit-code modes. Ships <code>dsh web status</code>, <code>dsh web stop</code>, duplicate-start detection, and automatic log rotation.
+      Gate-checked one-click upgrade of the global <code>@deepseek-ai/dsh</code> CLI (background install, health check, rollback attempted on failure) plus one-click restart and stop for <code>dsh web</code> with self-respawn and supervisor exit-code modes. Ships <code>dsh web status</code>, <code>dsh web stop</code>, duplicate-start detection, and automatic log rotation (<a href="./docs/agent/dsh-upgrade.md">upgrade docs</a>).
     </td>
     <td width="50%" valign="top">
       <b>Rate Limiting &amp; Puzzle Toy</b><br />
@@ -169,6 +169,8 @@ dsh web --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem    # Enable HTTPS (
 | `DSH_WEB_LOG_FILE` | `$DSH_HOME/web-server.log` | Redirected stdout/stderr only for `self-respawn` background processes (auto-rotated) |
 | `DSH_WEB_ACTIVE_LOG_FILE` | Internal runtime marker | Marks the active `web-server.log` path for the running process |
 | `DSH_WEB_EVENT_LOG_FILE` | `$DSH_HOME/web-auth-events.jsonl` | Plugin-only structured event log (foreground &amp; background, redacted, auto-rotated) |
+| `DSH_WEB_UPGRADE_FILE` | `$DSH_HOME/web-dsh-upgrade.json` | DSH host upgrade journal (atomic write, mode `0600`; phase, versions, worker PID, rollback outcome; pre-upgrade storage backup lives at derived `<path>.storage-backup` and is removed on ack, except after `rollback-failed` where it is kept for manual recovery) |
+| `DSH_WEB_UPGRADE_LOG_FILE` | `$DSH_HOME/web-dsh-upgrade.log` | DSH host upgrade worker log (phases, installer output, failure diagnostics) |
 
 </details>
 
@@ -227,6 +229,15 @@ Each rotates the session secret, signing out all browsers. As a fallback, delete
 <summary><b>Plugin behaves oddly after upgrading dsh?</b></summary>
 
 npm installs can upgrade from **Settings &rarr; Remote &amp; Auth &rarr; Updates &amp; Service** and restart, or re-run `dsh plugin --profile web add dsh-web-startup-auth@latest`. Source installs must run `npm run build` and restart. If the startup log prints `skipped`, the running dsh is outside `>=0.1.7-rc.1 <0.5.0-0`.
+
+</details>
+
+<details>
+<summary><b>How do I upgrade DSH itself remotely and restart?</b></summary>
+
+Open **Settings &rarr; Remote &amp; Auth &rarr; Updates &amp; Service &rarr; DSH upgrade**, check for updates, and confirm. The plugin writes a journal and starts a detached background worker: after the old process exits, it **first backs up the storage files in `$DSH_HOME/storages/`** (workspaces, schedules, etc.), installs the target version globally with npm or pnpm, launches the new server with the original arguments and port, and requires two consecutive successful `/api/auth/about` health checks with a matching host version (`hostVersion`). Install, launch, or health-check failures trigger an automatic rollback attempt **including restoring those storage backups**; if rollback or storage restoration fails, the card says terminal recovery is required and shows the backup directory. Acknowledging the result ("Got it") normally removes the retained backup; after a `rollback-failed` outcome it only closes the banner and keeps the backup directory for manual file recovery (as stated in the banner, delete the `.storage-backup` directory yourself once recovery is complete). Keep the browser open during the upgrade; the page reloads itself once the service is back and shows the result.
+
+This requires `self-respawn` mode, a fixed port (`--port 0` on the CLI and `webserver.config.port: 0` in the profile are both refused), a global npm/pnpm install that is not a `link:` install, and a readable current host version (`hostVersion`, verified by health checks). The target must be within this plugin's declared compatibility range, satisfy its `engines.node` (DSH 0.3.0-rc.5 / 0.4.0 requires Node `^24.22.3 || >=26.13.1`), and the old version must still be available in the registry for rollback. When a condition is not met the card states why and neither modifies packages nor restarts anything: for plugin incompatibility it pre-checks plugin releases in the same registry order as the plugin-update card (and recognizes link/source installs instead of suggesting an online plugin upgrade), suggesting a plugin upgrade only when the release the card would actually install supports the target DSH; for an unsupported Node version it notes that Node must be upgraded and `dsh web` restarted under the new Node (with nvm the worker reuses the current service's Node binary, so restarting under the new Node is required). See [docs/agent/dsh-upgrade.md](docs/agent/dsh-upgrade.md) for the implementation and state machine.
 
 </details>
 

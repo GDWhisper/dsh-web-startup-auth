@@ -613,6 +613,19 @@ describe('createRestartController', () => {
         reason: 'missing_app_exit',
       })
     })
+
+    it('refuses restart and stop while an external operation lock is held', async () => {
+      const controller = makeController({ isBlocked: () => true })
+      const headers = { 'content-type': 'application/json', host: '127.0.0.1:3080' }
+      const restart = createMockResponse()
+      await controller.handleRestart(mockRequest({ method: 'POST', headers }), restart.res)
+      expect(restart.captured.statusCode).toBe(409)
+      expect(parseJson(restart.captured.body)).toEqual({ error: 'dsh_upgrade_in_progress' })
+      const stop = createMockResponse()
+      await controller.handleStop(mockRequest({ method: 'POST', headers }), stop.res)
+      expect(stop.captured.statusCode).toBe(409)
+      expect(parseJson(stop.captured.body)).toEqual({ error: 'dsh_upgrade_in_progress' })
+    })
   })
 
   describe('handleRestart exit mode', () => {

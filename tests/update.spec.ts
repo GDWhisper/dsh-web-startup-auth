@@ -290,11 +290,25 @@ describe('UpdateService.apply', () => {
       },
     })
     const first = svc.apply('0.1.20')
+    expect(svc.isApplying()).toBe(true)
     const second = await svc.apply('0.1.20')
     expect(second.status).toBe('applying')
     release()
     expect((await first).status).toBe('restart-required')
+    expect(svc.isApplying()).toBe(false)
     expect(calls).toBe(1)
+  })
+
+  it('answers busy without installing while an external operation lock is held', async () => {
+    let installed = false
+    const svc = new UpdateService({
+      resolveManager: () => managerWith(),
+      currentVersion: '0.1.19',
+      installExactVersion: async (version) => { installed = true; return { version } },
+      isBlocked: () => true,
+    })
+    expect(await svc.apply('0.1.20')).toEqual({ status: 'busy', current: '0.1.19' })
+    expect(installed).toBe(false)
   })
 })
 
@@ -332,5 +346,12 @@ describe('UpdateService.releaseNotes', () => {
     expect(notes.truncated).toBe(true)
     expect(notes.body?.length).toBe(19_999)
     expect(notes.body?.endsWith('\uD83D')).toBe(false)
+  })
+})
+
+describe('UpdateService.onlineIneligibilityStatus', () => {
+  it('returns source-install for link:/file: bundles and undefined for registry installs', async () => {
+    expect(await service({ manager: managerWith({ listBundles: async () => [bundle({ source: 'link:../dsh-web-startup-auth' })] }) }).onlineIneligibilityStatus()).toBe('source-install')
+    expect(await service({ manager: managerWith({ listBundles: async () => [bundle({ source: 'dsh-web-startup-auth@0.2.2' })] }) }).onlineIneligibilityStatus()).toBeUndefined()
   })
 })

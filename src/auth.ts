@@ -36,14 +36,17 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { createHash, createHmac } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { join } from 'node:path'
 import type { WebResourceRoute, WebServer, WebRoute, WebUpgradeRoute } from '@deepseek-ai/dsh-host-webserver'
 import { credentialKey } from '@deepseek-ai/dsh-credentials'
 import { isValidSessionMaxAgeDays, SESSION_MAX_AGE_CHOICES } from './session-limits.ts'
-import { readPluginManifest } from './plugin-manifest.ts'
+import { readHostVersion, readPluginDshCompatibility, readPluginManifest } from './plugin-manifest.ts'
 import { WEB_STARTUP_SERVICE, type WebStartupValues } from './startup.ts'
 import { createPluginUpdateRoutes } from './plugin-update-routes.ts'
 import { createProfileInstaller } from './plugin-update-install.ts'
 import { UpdateService, type UpdateManagerLike } from './update.ts'
+import { DshUpgradeService, dshUpgradeHealthHosts } from './dsh-upgrade.ts'
+import { createDshUpgradeRoutes, scheduleExitAfterResponse } from './dsh-upgrade-routes.ts'
 import {
   createRestartController,
   RESTART_STATUS_PATH,
@@ -787,6 +790,23 @@ export function apply(ctx: Context, _config: Config): void {
   // Static identity for the settings tab's about card. Read once here: the
   // manifest cannot change under a running process (upgrading restarts it).
   const pluginManifest = readPluginManifest()
+  const pluginCompatibility = readPluginDshCompatibility()
+  const contextGet = (ctx as unknown as { get(key: string): unknown }).get
+  const profileContext = (contextGet('profileContext')
+    ?? (ctx as unknown as { profileContext?: { installAnchor?: unknown } }).profileContext) as
+    | { installAnchor?: unknown; runtimeVersion?: unknown; home?: unknown }
+    | undefined
+  const installAnchor = typeof profileContext?.installAnchor === 'string'
+    ? profileContext.installAnchor
+    : undefined
+  // Immutable for this process lifetime (upgrading DSH restarts the process).
+  const hostVersion = readHostVersion({
+    runtimeVersion: profileContext?.runtimeVersion,
+    ...(installAnchor === undefined ? {} : { installAnchorPath: installAnchor }),
+  })
+  const storageDir = typeof profileContext?.home === 'string' && profileContext.home.trim() !== ''
+    ? join(profileContext.home, 'storages')
+    : undefined
   if (pluginManifest.version === undefined) {
     // Not fatal — the card simply omits the version — but an install whose
     // manifest cannot be identified is worth a line in the log.
@@ -917,6 +937,7 @@ export function apply(ctx: Context, _config: Config): void {
         jsonResponse(res, 200, {
           version: pluginManifest.version,
           repository: pluginManifest.repository,
+          ...(hostVersion === undefined ? {} : { hostVersion }),
         }, {
           // The card exists to report the *running* version even across a
           // cached client bundle; a cached answer would defeat that. Nothing
@@ -2025,6 +2046,7 @@ export function apply(ctx: Context, _config: Config): void {
   // Registered AFTER wrapping `webServer.register` and deliberately outside
   // `/api/auth/*` (no `publicAuth`): callers must hold a valid `dsh_sid`
   // session or satisfy loopback trust (when `requireLoopbackLogin` is off).
+  let dshUpgradeService: DshUpgradeService | undefined
   const restartController = createRestartController({
     getAppExit: () => (ctx as unknown as { get(key: string): unknown }).get('appExit') as
       | ((code: number) => void)
@@ -2046,6 +2068,7 @@ export function apply(ctx: Context, _config: Config): void {
         ...(event.meta !== undefined ? { meta: event.meta } : {}),
       })
     },
+    isBlocked: () => dshUpgradeService?.isInProgress() === true,
   })
   const eventLogHandler = createEventLogHandler({
     readLogs: (query) => eventLog.query(query),
@@ -2158,6 +2181,7 @@ export function apply(ctx: Context, _config: Config): void {
       | undefined,
     currentVersion: pluginManifest.version ?? '',
     installExactVersion: createProfileInstaller(ctx),
+    isBlocked: () => dshUpgradeService?.isInProgress() === true,
   })
   ctx.effect(() => {
     const startup = (ctx as unknown as { get(key: string): unknown }).get(WEB_STARTUP_SERVICE) as
@@ -2181,6 +2205,81 @@ export function apply(ctx: Context, _config: Config): void {
       for (const unregister of unregisters) unregister()
     }
   }, 'web-auth: plugin update routes')
+
+  // ── 4e. DSH host upgrade channel (self-respawn mode only) ─────────────────
+  // The running server never installs the launcher itself: it writes a journal
+  // and a detached worker performs the global install after this process has
+  // exited, then launches the replacement and verifies it through this
+  // plugin's public login/about surface. Only self-respawn mode is eligible
+  // because an external supervisor would restart the server mid-install.
+  dshUpgradeService = new DshUpgradeService({
+    ...(installAnchor === undefined ? {} : { installAnchorPath: installAnchor }),
+    ...(storageDir === undefined ? {} : { storageDir }),
+    argvEntry: process.argv[1],
+    ...(pluginManifest.version === undefined ? {} : { pluginVersion: pluginManifest.version }),
+    ...(hostVersion === undefined ? {} : { hostVersion }),
+    ...(pluginCompatibility.ranges === undefined ? {} : { pluginDshRanges: pluginCompatibility.ranges }),
+    ...(pluginCompatibility.error === undefined ? {} : { pluginManifestError: pluginCompatibility.error }),
+    isPluginUpdateApplying: () => updateService.isApplying(),
+    getPluginOnlineIneligibility: () => updateService.onlineIneligibilityStatus(),
+    resolveManager: () => (ctx as unknown as { get(key: string): unknown }).get('pluginManager') as
+      | UpdateManagerLike
+      | undefined,
+    getRestartStatus: () => restartController.getStatus(),
+    getHealth: () => {
+      const host = typeof webServer.host === 'string' ? webServer.host : '127.0.0.1'
+      const port = typeof webServer.port === 'number' ? webServer.port : 3080
+      const protocol = (webServer as { protocol?: unknown }).protocol === 'https:' ? 'https' as const : 'http' as const
+      const config = (webServer as unknown as { config?: { port?: unknown } }).config
+      const configuredPort = typeof config?.port === 'number' ? config.port : undefined
+      return {
+        protocol,
+        hosts: dshUpgradeHealthHosts(host),
+        port,
+        ...(configuredPort === undefined ? {} : { configuredPort }),
+      }
+    },
+    onEvent: (event) => {
+      eventLog.record({
+        source: 'update',
+        level: event.level,
+        event: event.event,
+        message: event.message,
+        ...(event.meta !== undefined ? { meta: event.meta } : {}),
+      })
+    },
+  })
+  const activeDshUpgradeService = dshUpgradeService
+  ctx.effect(() => {
+    const startup = (ctx as unknown as { get(key: string): unknown }).get(WEB_STARTUP_SERVICE) as
+      | WebStartupValues
+      | undefined
+    const expectedProtocol = (webServer as { protocol?: unknown }).protocol === 'https:' ? 'https:' : undefined
+    const unregisters = createDshUpgradeRoutes({
+      service: activeDshUpgradeService,
+      publicUrl: startup?.publicUrl,
+      ...(expectedProtocol === undefined ? {} : { expectedProtocol }),
+      requestExit: (res) => {
+        scheduleExitAfterResponse(res, () => {
+          const appExit = (ctx as unknown as { get(key: string): unknown }).get('appExit') as
+            | ((code: number) => void)
+            | undefined
+          if (appExit === undefined) {
+            ctx.logger.warn('web-auth: DSH upgrade accepted but appExit is unavailable; the worker will time out')
+            return
+          }
+          try {
+            appExit(0)
+          } catch (error) {
+            ctx.logger.error?.('web-auth: DSH upgrade appExit failed:', error)
+          }
+        })
+      },
+    }).map(route => webServer.register(route))
+    return () => {
+      for (const unregister of unregisters) unregister()
+    }
+  }, 'web-auth: dsh upgrade routes')
 
   // ── 5. Provide the auth service ───────────────────────────────────────────
   const service: WebAuthService = {
