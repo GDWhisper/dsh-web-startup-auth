@@ -11,6 +11,7 @@
 
 import type { CSSProperties, ReactElement, ReactNode } from 'react'
 import { useCallback, useEffect, useState } from 'react'
+import { getUiLocale, t as translate, useT, useUiLocale, type UiLocale } from './i18n.ts'
 import type { PluginReleaseNotes, PluginUpdateState } from '../update.ts'
 import {
   PluginUpdateClient,
@@ -44,11 +45,6 @@ export type UpdateCardProps = {
 }
 
 const client = new PluginUpdateClient()
-
-const READING_TEXT = '正在读取更新状态…'
-const LOAD_FAILED_TEXT = '无法读取更新状态，请点击「检查更新」重试。'
-const CHECKING_TEXT = '正在检查更新…'
-const CONFIRM_TEXT = '确认升级？将在 profile 目录执行 pnpm add 更新依赖，完成后需重启 dsh web 生效。'
 
 /** Which version's release notes the card should show, per state. */
 function releaseNoteVersion(update: PluginUpdateState): string | undefined {
@@ -154,29 +150,29 @@ function markdownNodes(body: string): ReactNode[] {
   return blocks
 }
 
-function describeState(state: PluginUpdateState): { text: string; tone: 'primary' | 'success' | 'error' } {
+function describeState(state: PluginUpdateState, locale: UiLocale): { text: string; tone: 'primary' | 'success' | 'error' } {
   switch (state.status) {
     case 'current':
-      return { text: `当前已是最新版本 v${state.latest ?? state.current}`, tone: 'success' }
+      return { text: translate('update.upToDate', { version: state.latest ?? state.current }, locale), tone: 'success' }
     case 'available':
-      return { text: `发现新版本 v${state.latest ?? ''}（当前 v${state.current}）`, tone: 'primary' }
+      return { text: translate('update.available', { latest: state.latest ?? '', current: state.current }, locale), tone: 'primary' }
     case 'applying':
-      return { text: '正在升级插件…', tone: 'primary' }
+      return { text: translate('update.applying', undefined, locale), tone: 'primary' }
     case 'applied':
     case 'restart-required':
-      return { text: `已安装 v${state.installed ?? state.latest ?? ''}，请点击「重启 dsh web」使新版本生效`, tone: 'success' }
+      return { text: translate('update.restartRequired', { version: state.installed ?? state.latest ?? '' }, locale), tone: 'success' }
     case 'source-install':
-      return { text: '当前为本地源码/链接安装，请在终端自行更新并重启', tone: 'primary' }
+      return { text: translate('update.sourceInstall', undefined, locale), tone: 'primary' }
     case 'not-installed':
-      return { text: '未检测到已安装的插件包', tone: 'primary' }
+      return { text: translate('update.notInstalled', undefined, locale), tone: 'primary' }
     case 'managed':
-      return { text: '当前插件由宿主托管，无法在此升级', tone: 'primary' }
+      return { text: translate('update.managed', undefined, locale), tone: 'primary' }
     case 'unsupported':
-      return { text: '当前宿主不支持插件内升级，请手动更新', tone: 'primary' }
+      return { text: translate('update.unsupported', undefined, locale), tone: 'primary' }
     case 'busy':
-      return { text: '宿主正忙，请稍后重试', tone: 'error' }
+      return { text: translate('update.busy', undefined, locale), tone: 'error' }
     case 'failed':
-      return { text: state.message !== undefined ? `更新检查失败：${state.message}` : '更新检查失败', tone: 'error' }
+      return { text: state.message !== undefined ? translate('update.errorWithMessage', { message: state.message }, locale) : translate('update.error', undefined, locale), tone: 'error' }
   }
 }
 
@@ -187,6 +183,8 @@ export function UpdateCard({
   onRestartAttention,
   onUpdateAvailable,
 }: UpdateCardProps): ReactElement {
+  const locale = useUiLocale()
+  const t = useT()
   const [prefetch] = useState(takePrefetch)
   const [state, setState] = useState<PluginUpdateState | undefined>(() => {
     const settled = prefetch.settled
@@ -266,7 +264,8 @@ export function UpdateCard({
         setLoadError(client.lastError())
       } else {
         const reason = client.lastError()
-        setNotice(reason ? `无法读取更新状态（${reason}），请稍后重试。` : '无法读取更新状态，请稍后重试。')
+        const active = getUiLocale()
+        setNotice(reason ? translate('update.loadFailedWithReason', { reason }, active) : translate('update.loadFailed', undefined, active))
       }
     } finally {
       setChecking(false)
@@ -301,7 +300,7 @@ export function UpdateCard({
   }, [notes, notesOpen])
 
   const locked = disabled || checking || state?.status === 'applying'
-  const description = state === undefined ? undefined : describeState(state)
+  const description = state === undefined ? undefined : describeState(state, locale)
   const upgradeable = state?.status === 'available' && typeof state.latest === 'string'
   const noteVersion = state === undefined ? undefined : releaseNoteVersion(state)
   const toneClass = description === undefined
@@ -315,14 +314,14 @@ export function UpdateCard({
   return (
     <section className="dsh-wsa-group">
       <div className="dsh-wsa-group-head">
-        <h2 className="dsh-wsa-group-title">插件升级</h2>
+        <h2 className="dsh-wsa-group-title">{t('update.title')}</h2>
         <button
           type="button"
           onClick={() => void refresh()}
           disabled={locked}
           className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
         >
-          {checking ? CHECKING_TEXT : '检查更新'}
+          {checking ? t('update.checking') : t('update.check')}
         </button>
       </div>
 
@@ -330,14 +329,14 @@ export function UpdateCard({
         <div className="dsh-wsa-row-stack">
           <div className="dsh-wsa-row-main">
             <div className="dsh-wsa-row-body">
-              <div className="dsh-wsa-row-label">当前状态</div>
+              <div className="dsh-wsa-row-label">{t('update.currentStatus')}</div>
               <p className={`dsh-wsa-row-desc dsh-wsa-status-text ${checking ? 'dsh-wsa-status-text--muted' : toneClass}`}>
                 {checking
-                  ? CHECKING_TEXT
+                  ? t('update.checking')
                   : description === undefined
                     ? (loadFailed
-                        ? (loadError ? `无法读取更新状态（${loadError}），请点击「检查更新」重试。` : LOAD_FAILED_TEXT)
-                        : READING_TEXT)
+                        ? (loadError ? t('update.loadFailedRetryReason', { reason: loadError }) : t('update.loadFailed'))
+                        : t('update.reading'))
                     : description.text}
               </p>
             </div>
@@ -349,7 +348,7 @@ export function UpdateCard({
                   disabled={locked}
                   className="dsh-wsa-btn dsh-wsa-btn--primary dsh-wsa-btn--sm"
                 >
-                  升级到 v{state.latest}
+                  {t('update.upgradeTo', { version: state.latest ?? '' })}
                 </button>
               </div>
             )}
@@ -357,14 +356,14 @@ export function UpdateCard({
 
           {upgradeable && confirmApply && (
             <div className="dsh-wsa-confirm-bar">
-              <span className="dsh-wsa-confirm-text">{CONFIRM_TEXT}</span>
+              <span className="dsh-wsa-confirm-text">{t('update.confirmText')}</span>
               <div className="dsh-wsa-btn-group">
                 <button
                   type="button"
                   onClick={() => setConfirmApply(false)}
                   className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
                 >
-                  取消
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="button"
@@ -372,7 +371,7 @@ export function UpdateCard({
                   disabled={locked}
                   className="dsh-wsa-btn dsh-wsa-btn--danger dsh-wsa-btn--sm"
                 >
-                  确认升级
+                  {t('update.confirmBtn')}
                 </button>
               </div>
             </div>
@@ -383,8 +382,8 @@ export function UpdateCard({
           <div className="dsh-wsa-row-stack">
             <div className="dsh-wsa-row-main">
               <div className="dsh-wsa-row-body">
-                <div className="dsh-wsa-row-label">发布说明</div>
-                <p className="dsh-wsa-row-desc">查看 v{noteVersion} 的变更记录。</p>
+                <div className="dsh-wsa-row-label">{t('update.notesTitle')}</div>
+                <p className="dsh-wsa-row-desc">{t('update.notesDesc', { version: noteVersion })}</p>
               </div>
               <div className="dsh-wsa-row-control">
                 <button
@@ -394,7 +393,7 @@ export function UpdateCard({
                   aria-expanded={notesOpen}
                   className="dsh-wsa-btn dsh-wsa-btn--subtle dsh-wsa-btn--sm"
                 >
-                  {notesOpen ? '收起发布说明' : '查看发布说明'}
+                  {notesOpen ? t('update.notesHide') : t('update.notesShow')}
                   <svg
                     width={13}
                     height={13}
@@ -411,17 +410,17 @@ export function UpdateCard({
             {notesOpen && (
               <div className="dsh-wsa-notes-box">
                 {notesLoading ? (
-                  <span>正在读取发布说明…</span>
+                  <span>{t('update.notesLoading')}</span>
                 ) : notes !== undefined && notes.version === noteVersion && notes.body !== undefined ? (
                   <>
-                    {markdownNodes(pickReleaseLanguage(notes.body, 'zh'))}
+                    {markdownNodes(pickReleaseLanguage(notes.body, locale))}
                     {notes.truncated === true && (
-                      <p style={{ margin: '6px 0 0', fontSize: 12 }}>发布说明已截断，完整内容请打开发布页。</p>
+                      <p style={{ margin: '6px 0 0', fontSize: 12 }}>{t('update.notesTruncated')}</p>
                     )}
                   </>
                 ) : (
                   <span>
-                    暂无发布说明正文，
+                    {t('update.notesEmpty')}
                     <a
                       href={(notes?.url !== undefined && isSafeHttpUrl(notes.url) ? notes.url : undefined)
                         ?? `https://github.com/GDWhisper/dsh-web-startup-auth/releases/tag/v${noteVersion}`}
@@ -429,9 +428,9 @@ export function UpdateCard({
                       rel="noreferrer noopener"
                       className="dsh-wsa-link"
                     >
-                      前往 GitHub 发布页
+                      {t('update.notesOpenGithub')}
                     </a>
-                    。
+                    {locale === 'en' ? '.' : '。'}
                   </span>
                 )}
               </div>

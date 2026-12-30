@@ -235,6 +235,21 @@ export class PairingRequestStore {
   }
 
   /**
+   * Ids of currently live pending or approved (awaiting delivery) tickets.
+   * Prunes expired entries first so callers can reconcile external directories.
+   */
+  liveIds(): string[] {
+    this.prune()
+    const ids: string[] = []
+    for (const record of this.records.values()) {
+      if (record.outcome.status === 'pending' || record.outcome.status === 'approved') {
+        ids.push(record.id)
+      }
+    }
+    return ids
+  }
+
+  /**
    * Commit the owner's first decision.
    * @param id - request selected after comparing the displayed code.
    * @param decision - allow or deny access.

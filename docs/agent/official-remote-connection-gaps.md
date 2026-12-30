@@ -2,15 +2,15 @@
 
 > 用途：对照官方 `@deepseek-ai/dsh-client-remote-connection` 的能力，记录本插件已覆盖、未覆盖的范围、官方关键协议参数与下一步实现设计，避免下次再翻官方源码。
 > 基线：DSH **0.4.0-rc.1**（官方包 `dsh-client-remote-connection`）；记录于 2026-12-30。已实现部分见 `remote-access.md`，入口接管与临时解锁见 `settings-section.md`。
-> **更新（2026-12-30）**：第 1 项「配对申请 + 管理员审批」已落地（`src/pairing-store.ts`、`src/auth.ts`、`src/login-page.ts`、`src/client/remote-access-panel.tsx`；细节与实测见 `remote-access.md`「设备配对申请与审批（P2）」）。本文保留官方行为记录与后续顺序；剩余处理项为 Device Hub 身份融合、多语言 UI、小项。
+> **更新（2026-12-30）**：配对申请与审批、**中英双语（I1–I4）** 与 **Device Hub 融合（D1 方案 A + D2 方案 B）** 已全部落地。仍保留刻意不做项（官方可复用 `?token=` 链接、官方 cookie 凭据互通）与若干小项；已知上游限制：官方 `DeviceSection` 仅从保留源 `dsh/gateway` 读取在线状态，经合成 `Peer` 注册的非网关会话在官方页显示「连接未知」，但设备名、最近登录与「退出登录」（联动撤销 `dsh_sid`）均正常工作。
 
 ## 结论与补齐顺序
 
 我们的入口已经接管；官方远程登录的几条主链路里，访问地址、一次性二维码/登录链接、设备配对申请与审批、设备列表与按设备退登、会话账本由本插件用自己的 `dsh_sid` 体系实现。当前缺口与后续顺序：
 
 1. ~~**配对申请 + 管理员审批（P2）**~~ —— **已实现（2026-12-30）**，下文保留官方行为与落地设计记录。
-2. **Device Hub 设备身份融合** —— 官方把浏览器注册进官方设备目录并识别设备型号/系统/浏览器版本；我们目前是独立的、仅按 UA 解析的设备列表。
-3. **多语言 UI** —— 官方设置面板 8 种语言、登录页中英双语；我们目前只有中文。
+2. ~~**Device Hub 设备身份融合（方案 A + B）**~~ —— **已实现（2026-12-30）**：`src/device-info.ts`（`Accept-CH` + Client Hints/UA 解析）、`src/session-store.ts` 扩展可选字段、`src/device-hub-bridge.ts`（可选 `ctx.inject(['deviceHub', 'connection'])`，发布受管非回环会话与待审批配对、注册 `web-auth` 退登提供者联动撤销 `dsh_sid`）。
+3. ~~**多语言 UI（中英双语）**~~ —— **已实现（2026-12-30）**：`src/i18n.ts`、`src/client/i18n.ts`（可选绑定 `dsh-client-locale`、`x-dsh-locale` + `Accept-Language` 协商），覆盖登录页、官方接管页、全部 4 个设置子标签及服务端 `error` 响应。
 4. **官方可复用 Token 登录链接** —— 官方有进程级 `?token=` 链接与登录页 Token 输入框；我们刻意不做，保留一次性邀请。
 5. **官方 Remote 凭据生命周期细节** —— Cookie v1/v2/v3 续期、`browserLogout`、`logoutRealm` 等；由我们的会话账本替代，不复制。
 6. **小项** —— `--trusted-host` 前置校验、二维码过期/已使用/被替换状态细化、地址不可达时仍提供 Token 入口等（配对入口已不依赖地址）。
@@ -144,7 +144,7 @@
 
 - [x] 2026-12-30：记录本缺口清单与协议要点（本文档）
 - [x] P2：配对申请 + 管理员审批（匿名 `request/status/cancel`、受保护列表/决定、登录页卡片、设置卡片、测试与 E2E；2026-12-30 完成；独立审查两轮后的加固已合入，691/691、最终构建真实浏览器复跑通过）
-- [ ] Device Hub 设备身份融合（或先做 UA + Client Hints 折中）
-- [ ] 多语言 UI（先登录页与远程访问卡片）
+- [x] Device Hub 设备身份融合（D1 Client Hints/UA + D2 可选接入官方目录与退登联动；2026-12-30 完成并通过独立审查）
+- [x] 多语言 UI（中英双语：登录页、设置页 4 子标签、接管页、服务端错误响应；2026-12-30 完成并通过独立审查）
 - [ ] 小项：trusted-host 校验、二维码状态细化、回环/不可达地址下的官方 Token 入口（配对入口已不依赖可达地址）
 - [x] 明确不做：官方 Token 登录链接；官方 cookie 续期/`browserLogout`/`logoutRealm` 复制

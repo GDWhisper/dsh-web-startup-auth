@@ -16,7 +16,7 @@
 import { CANVAS_HEIGHT, CANVAS_WIDTH } from './slider/challenge.ts'
 
 export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -336,56 +336,192 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
         </defs>
       </svg>
     </h1>
-    <p class="subtitle" id="form-subtitle">请登录以继续</p>
+    <p class="subtitle" id="form-subtitle">Sign in to continue</p>
     <div class="field">
-      <label for="username">用户名</label>
+      <label for="username" id="username-label">Username</label>
       <input id="username" name="username" autocomplete="username" required />
     </div>
     <div class="field">
-      <label for="password">密码</label>
+      <label for="password" id="password-label">Password</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required />
     </div>
     <div id="register-fields" style="display:none">
       <div class="field">
-        <label for="password-confirm">确认密码</label>
+        <label for="password-confirm" id="password-confirm-label">Confirm password</label>
         <input id="password-confirm" type="password" autocomplete="new-password" />
       </div>
     </div>
     <!-- Shown only when /api/auth/challenge reports the switch on *and* the
          page is in login mode: registration is never gated. -->
     <div class="field" id="challenge-field" style="display:none">
-      <label for="slider-piece">拼图验证</label>
+      <label for="slider-piece" id="challenge-label">Puzzle verification</label>
       <div class="slider-stage" id="slider-stage">
-        <img id="slider-bg" alt="拼图背景，图中有一个和拼图块形状相同的缺口，另一个是干扰项" />
-        <img id="slider-piece" alt="拖动这块拼图到缺口处" />
+        <img id="slider-bg" alt="Puzzle background with a cutout matching the puzzle piece shape and a decoy cutout" />
+        <img id="slider-piece" alt="Drag this puzzle piece onto the matching cutout" />
       </div>
       <div class="slider-actions">
-        <p class="challenge-note" id="challenge-note">拖动拼图块，对准图中和它形状相同的缺口</p>
-        <button type="button" class="captcha-refresh" id="captcha-refresh">换一张</button>
+        <p class="challenge-note" id="challenge-note">Drag the puzzle piece onto the matching cutout</p>
+        <button type="button" class="captcha-refresh" id="captcha-refresh">Refresh</button>
       </div>
     </div>
     <div class="error" id="error"></div>
-    <button type="submit" id="submit-btn">登录</button>
+    <button type="submit" id="submit-btn">Sign in</button>
     <p class="footer">DeepSeek Harness</p>
-    <div class="pairing-divider" id="pairing-divider" style="display:none"><span>或</span></div>
+    <div class="pairing-divider" id="pairing-divider" style="display:none"><span id="pairing-or">or</span></div>
     <section class="pairing-card" id="pairing-card" style="display:none" aria-labelledby="pairing-title">
-      <h2 class="pairing-title" id="pairing-title">设备配对</h2>
+      <h2 class="pairing-title" id="pairing-title">Device pairing</h2>
       <p class="pairing-desc" id="pairing-desc">
-        在已登录的设备上打开「设置 → 远程&amp;认证 → 远程访问」，核对并批准此处的配对码。
+        Open Settings &rarr; Remote &amp; Auth &rarr; Remote access on a signed-in device, verify the code below, and approve it.
       </p>
       <div class="pairing-code" id="pairing-code" style="display:none"></div>
       <p class="pairing-status" id="pairing-status" role="status" aria-live="polite"></p>
       <p class="pairing-countdown" id="pairing-countdown" role="timer" aria-live="off"></p>
       <p class="pairing-error" id="pairing-error" role="alert"></p>
       <div class="pairing-actions">
-        <button type="button" id="pairing-request">申请设备配对</button>
-        <button type="button" class="pairing-secondary" id="pairing-cancel" style="display:none">取消申请</button>
+        <button type="button" id="pairing-request">Request device pairing</button>
+        <button type="button" class="pairing-secondary" id="pairing-cancel" style="display:none">Cancel request</button>
       </div>
     </section>
   </form>
 
   <script>
     (function () {
+      var LOCALE_DICTS = {
+        en: {
+          htmlLang: 'en',
+          subtitleLogin: 'Sign in to continue',
+          subtitleRegister: 'Set up an administrator account',
+          subtitleInvite: 'Signing in with a one-time invitation…',
+          submitLogin: 'Sign in',
+          submitRegister: 'Create account',
+          usernameLabel: 'Username',
+          passwordLabel: 'Password',
+          passwordConfirmLabel: 'Confirm password',
+          challengeLabel: 'Puzzle verification',
+          challengeBgAlt: 'Puzzle background with a cutout matching the puzzle piece shape and a decoy cutout',
+          challengePieceAlt: 'Drag this puzzle piece onto the matching cutout',
+          challengeNote: 'Drag the puzzle piece onto the matching cutout',
+          challengeRefresh: 'Refresh',
+          pairingOr: 'or',
+          pairingTitle: 'Device pairing',
+          pairingDesc: 'Open Settings → Remote & Auth → Remote access on a signed-in device, verify the code below, and approve it.',
+          pairingRequest: 'Request device pairing',
+          pairingRetryRequest: 'Retry request',
+          pairingReapply: 'Request again',
+          pairingCancel: 'Cancel request',
+          pairingRetryStatus: 'Retry check',
+          pairingStatusSubmitting: 'Submitting pairing request…',
+          pairingStatusPending: 'Waiting for administrator approval',
+          pairingStatusPollError: 'Unable to check pairing status right now',
+          pairingStatusDone: 'Approved, entering…',
+          pairingStatusDenied: 'Pairing request was denied.',
+          pairingStatusCancelled: 'Pairing request cancelled.',
+          pairingStatusExpired: 'Pairing request expired. Please try again.',
+          pairingRemaining: '{seconds}s remaining',
+          pairingErrTransient: 'Network issue, retrying status check…',
+          pairingErrPollFailed: 'Failed to check pairing status. Please click Retry.',
+          pairingErrStatusUnknown: 'Unable to verify pairing status. Please request again.',
+          pairingErrNoCrypto: 'This browser cannot generate secure pairing credentials. Please sign in with a password.',
+          pairingErrRateLimited: 'Too many pairing requests right now. Please try again later.',
+          pairingErrNoAdmin: 'No administrator account exists yet. Pairing is unavailable.',
+          pairingErrInvalid: 'Invalid pairing request. Please try again.',
+          pairingErrUncertain: 'Could not confirm the request outcome. Please retry.',
+          pairingErrCancelUncertain: 'Could not confirm cancellation. Checking status…',
+          errStatusFailed: 'Unable to reach the authentication service. Please refresh and try again.',
+          errInviteInvalid: 'This one-time login link is invalid or expired. Please generate a new one.',
+          errInviteUncertain: 'Could not confirm the invitation result. Please refresh to check whether you are signed in.',
+          errMissingCredentials: 'Please enter a username and password.',
+          errPasswordMismatch: 'The two passwords do not match.',
+          errDragPuzzle: 'Please drag the puzzle piece onto the cutout first.',
+          errLoginFailed: 'Sign-in failed. Please try again.'
+        },
+        zh: {
+          htmlLang: 'zh-CN',
+          subtitleLogin: '请登录以继续',
+          subtitleRegister: '请设置管理员账号密码',
+          subtitleInvite: '正在通过一次性邀请登录…',
+          submitLogin: '登录',
+          submitRegister: '注册',
+          usernameLabel: '用户名',
+          passwordLabel: '密码',
+          passwordConfirmLabel: '确认密码',
+          challengeLabel: '拼图验证',
+          challengeBgAlt: '拼图背景，图中有一个和拼图块形状相同的缺口，另一个是干扰项',
+          challengePieceAlt: '拖动这块拼图到缺口处',
+          challengeNote: '拖动拼图块，对准图中和它形状相同的缺口',
+          challengeRefresh: '换一张',
+          pairingOr: '或',
+          pairingTitle: '设备配对',
+          pairingDesc: '在已登录的设备上打开「设置 → 远程&认证 → 远程访问」，核对并批准此处的配对码。',
+          pairingRequest: '申请设备配对',
+          pairingRetryRequest: '重试申请',
+          pairingReapply: '重新申请',
+          pairingCancel: '取消申请',
+          pairingRetryStatus: '重试查询',
+          pairingStatusSubmitting: '正在提交配对申请…',
+          pairingStatusPending: '等待管理员批准',
+          pairingStatusPollError: '暂时无法查询配对状态',
+          pairingStatusDone: '已批准，正在进入…',
+          pairingStatusDenied: '配对申请已被拒绝。',
+          pairingStatusCancelled: '已取消配对申请。',
+          pairingStatusExpired: '配对申请已过期，请重新申请。',
+          pairingRemaining: '剩余 {seconds} 秒',
+          pairingErrTransient: '网络不稳定，正在重试查询…',
+          pairingErrPollFailed: '查询配对状态失败，请点击重试。',
+          pairingErrStatusUnknown: '配对状态无法确认，请重新申请。',
+          pairingErrNoCrypto: '当前浏览器无法生成安全的配对凭据，请改用密码登录。',
+          pairingErrRateLimited: '当前配对申请较多，请稍后再试。',
+          pairingErrNoAdmin: '尚未设置管理员账号，无法申请配对。',
+          pairingErrInvalid: '配对申请无效，请重新申请。',
+          pairingErrUncertain: '申请结果不确定，请重试。',
+          pairingErrCancelUncertain: '取消结果不确定，正在确认…',
+          errStatusFailed: '无法连接认证服务，请刷新重试',
+          errInviteInvalid: '一次性登录邀请无效或已过期，请重新生成。',
+          errInviteUncertain: '兑换结果不确定，请刷新页面确认是否已登录。',
+          errMissingCredentials: '请输入用户名和密码',
+          errPasswordMismatch: '两次输入的密码不一致',
+          errDragPuzzle: '请先拖动拼图块，把它对准缺口',
+          errLoginFailed: '登录失败，请重试'
+        }
+      }
+      var browserLang = ''
+      try {
+        browserLang = (navigator.language || (navigator.languages && navigator.languages[0]) || '').toLowerCase()
+      } catch (error) {
+        browserLang = ''
+      }
+      var uiLocale = browserLang.indexOf('zh') === 0 ? 'zh' : 'en'
+      var copy = LOCALE_DICTS[uiLocale]
+      try {
+        document.documentElement.lang = copy.htmlLang
+      } catch (error) {
+        // Ignore if documentElement is unavailable.
+      }
+      function formatRemaining(seconds) {
+        return copy.pairingRemaining.replace('{seconds}', String(seconds))
+      }
+      function setText(id, value) {
+        var el = document.getElementById(id)
+        if (el) el.textContent = value
+      }
+      setText('form-subtitle', copy.subtitleLogin)
+      setText('username-label', copy.usernameLabel)
+      setText('password-label', copy.passwordLabel)
+      setText('password-confirm-label', copy.passwordConfirmLabel)
+      setText('challenge-label', copy.challengeLabel)
+      setText('challenge-note', copy.challengeNote)
+      setText('captcha-refresh', copy.challengeRefresh)
+      setText('submit-btn', copy.submitLogin)
+      setText('pairing-or', copy.pairingOr)
+      setText('pairing-title', copy.pairingTitle)
+      setText('pairing-desc', copy.pairingDesc)
+      setText('pairing-request', copy.pairingRequest)
+      setText('pairing-cancel', copy.pairingCancel)
+      var bgElInit = document.getElementById('slider-bg')
+      var pieceElInit = document.getElementById('slider-piece')
+      if (bgElInit) bgElInit.alt = copy.challengeBgAlt
+      if (pieceElInit) pieceElInit.alt = copy.challengePieceAlt
+
       var form = document.getElementById('auth-form')
       var username = document.getElementById('username')
       var password = document.getElementById('password')
@@ -525,7 +661,7 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
         pairingState.activeRequest = request
         var options = {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', 'x-dsh-locale': uiLocale },
           body: JSON.stringify(payload)
         }
         if (request.controller !== null) options.signal = request.controller.signal
@@ -559,51 +695,51 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
         pairingRequestBtn.style.display = 'none'
         pairingCancelBtn.style.display = 'none'
         if (state.phase === 'requesting') {
-          pairingStatusEl.textContent = '正在提交配对申请…'
+          pairingStatusEl.textContent = copy.pairingStatusSubmitting
           pairingCancelBtn.style.display = ''
-          pairingCancelBtn.textContent = '取消申请'
+          pairingCancelBtn.textContent = copy.pairingCancel
           return
         }
         if (state.phase === 'pending') {
-          pairingStatusEl.textContent = '等待管理员批准'
-          pairingCountdownEl.textContent = '剩余 ' + pairingRemainingSeconds() + ' 秒'
+          pairingStatusEl.textContent = copy.pairingStatusPending
+          pairingCountdownEl.textContent = formatRemaining(pairingRemainingSeconds())
           pairingCancelBtn.style.display = ''
-          pairingCancelBtn.textContent = '取消申请'
+          pairingCancelBtn.textContent = copy.pairingCancel
           return
         }
         if (state.phase === 'poll-error') {
-          pairingStatusEl.textContent = '暂时无法查询配对状态'
-          pairingCountdownEl.textContent = '剩余 ' + pairingRemainingSeconds() + ' 秒'
+          pairingStatusEl.textContent = copy.pairingStatusPollError
+          pairingCountdownEl.textContent = formatRemaining(pairingRemainingSeconds())
           pairingRequestBtn.style.display = ''
-          pairingRequestBtn.textContent = '重试查询'
+          pairingRequestBtn.textContent = copy.pairingRetryStatus
           pairingCancelBtn.style.display = ''
-          pairingCancelBtn.textContent = '取消申请'
+          pairingCancelBtn.textContent = copy.pairingCancel
           return
         }
         if (state.phase === 'done') {
-          pairingStatusEl.textContent = '已批准，正在进入…'
+          pairingStatusEl.textContent = copy.pairingStatusDone
           return
         }
         pairingRequestBtn.style.display = ''
         if (state.phase === 'denied') {
-          pairingStatusEl.textContent = '配对申请已被拒绝。'
-          pairingRequestBtn.textContent = '重新申请'
+          pairingStatusEl.textContent = copy.pairingStatusDenied
+          pairingRequestBtn.textContent = copy.pairingReapply
         } else if (state.phase === 'cancelled') {
-          pairingStatusEl.textContent = '已取消配对申请。'
-          pairingRequestBtn.textContent = '申请设备配对'
+          pairingStatusEl.textContent = copy.pairingStatusCancelled
+          pairingRequestBtn.textContent = copy.pairingRequest
         } else if (state.phase === 'expired') {
-          pairingStatusEl.textContent = '配对申请已过期，请重新申请。'
-          pairingRequestBtn.textContent = '重新申请'
+          pairingStatusEl.textContent = copy.pairingStatusExpired
+          pairingRequestBtn.textContent = copy.pairingReapply
         } else if (state.phase === 'error') {
           pairingStatusEl.textContent = ''
-          pairingRequestBtn.textContent = state.id !== '' ? '重试申请' : '申请设备配对'
+          pairingRequestBtn.textContent = state.id !== '' ? copy.pairingRetryRequest : copy.pairingRequest
           if (state.id !== '') {
             pairingCancelBtn.style.display = ''
-            pairingCancelBtn.textContent = '取消申请'
+            pairingCancelBtn.textContent = copy.pairingCancel
           }
         } else {
           pairingStatusEl.textContent = ''
-          pairingRequestBtn.textContent = '申请设备配对'
+          pairingRequestBtn.textContent = copy.pairingRequest
         }
       }
       function pairingFinish(phase, errorText) {
@@ -621,7 +757,7 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
         if (pairingState.phase === 'done') return
         pairingState.retryCount += 1
         if (pairingState.retryCount <= 3) {
-          pairingState.errorText = '网络不稳定，正在重试查询…'
+          pairingState.errorText = copy.pairingErrTransient
           pairingRender()
           var delay = Math.min(10000, pairingState.pollIntervalMs * Math.pow(2, pairingState.retryCount - 1))
           pairingSchedule(delay)
@@ -629,7 +765,7 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
         }
         pairingClearTimer()
         pairingState.phase = 'poll-error'
-        pairingState.errorText = '查询配对状态失败，请点击重试。'
+        pairingState.errorText = copy.pairingErrPollFailed
         pairingRender()
       }
       function pairingHandleTerminal(result) {
@@ -681,7 +817,7 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
               return
             }
             if (result.status === 400) {
-              pairingFinish('expired', '配对状态无法确认，请重新申请。')
+              pairingFinish('expired', copy.pairingErrStatusUnknown)
               return
             }
             pairingTransientFailure()
@@ -698,7 +834,7 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
         if (!window.crypto || typeof window.crypto.getRandomValues !== 'function') {
           pairingState.phase = 'error'
           pairingResetCredential()
-          pairingState.errorText = '当前浏览器无法生成安全的配对凭据，请改用密码登录。'
+          pairingState.errorText = copy.pairingErrNoCrypto
           pairingRender()
           return
         }
@@ -734,32 +870,32 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
             }
             if (result.status === 429) {
               pairingState.phase = 'error'
-              pairingState.errorText = '当前配对申请较多，请稍后再试。'
+              pairingState.errorText = copy.pairingErrRateLimited
               pairingRender()
               return
             }
             if (result.status === 409) {
               pairingState.phase = 'error'
-              pairingState.errorText = '尚未设置管理员账号，无法申请配对。'
+              pairingState.errorText = copy.pairingErrNoAdmin
               pairingRender()
               return
             }
             if (result.status === 400) {
               pairingResetCredential()
               pairingState.phase = 'error'
-              pairingState.errorText = '配对申请无效，请重新申请。'
+              pairingState.errorText = copy.pairingErrInvalid
               pairingRender()
               return
             }
             pairingState.phase = 'error'
-            pairingState.errorText = '申请结果不确定，请重试。'
+            pairingState.errorText = copy.pairingErrUncertain
             pairingRender()
           })
           .catch(function () {
             if (pairingState.epoch !== epoch) return
             pairingState.inFlight = false
             pairingState.phase = 'error'
-            pairingState.errorText = '申请结果不确定，请重试。'
+            pairingState.errorText = copy.pairingErrUncertain
             pairingRender()
           })
       }
@@ -804,7 +940,7 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
             pairingState.cancelInFlight = false
             pairingState.inFlight = false
             pairingState.phase = 'pending'
-            pairingState.errorText = '取消结果不确定，正在确认…'
+            pairingState.errorText = copy.pairingErrCancelUncertain
             pairingState.retryCount = 0
             pairingRender()
             pairingSchedule(pairingState.pollIntervalMs)
@@ -814,7 +950,7 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
             pairingState.cancelInFlight = false
             pairingState.inFlight = false
             pairingState.phase = 'pending'
-            pairingState.errorText = '取消结果不确定，正在确认…'
+            pairingState.errorText = copy.pairingErrCancelUncertain
             pairingState.retryCount = 0
             pairingRender()
             pairingSchedule(pairingState.pollIntervalMs)
@@ -849,7 +985,7 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
       function pairingTick() {
         if (pairingState.phase !== 'pending' && pairingState.phase !== 'poll-error') return
         var remaining = pairingRemainingSeconds()
-        pairingCountdownEl.textContent = '剩余 ' + remaining + ' 秒'
+        pairingCountdownEl.textContent = formatRemaining(remaining)
         if (remaining <= 0 && !pairingState.expiryChecked && !pairingState.inFlight && !pairingState.cancelInFlight) {
           pairingState.expiryChecked = true
           pairingClearTimer()
@@ -959,7 +1095,7 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
       sliderPiece.addEventListener('pointercancel', onPointerUp)
 
       /**
-       * Fetches a fresh puzzle (also used by "换一张"). Always resets the piece
+       * Fetches a fresh puzzle (also used by the refresh button). Always resets the piece
        * to its start: the previous drop belonged to the previous picture, and
        * the server consumes a puzzle on every attempt either way.
        */
@@ -1015,13 +1151,13 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
           }
           mode = data.registered ? 'login' : 'register'
           if (mode === 'register') {
-            subtitle.textContent = '请设置管理员账号密码'
-            submitBtn.textContent = '注册'
+            subtitle.textContent = copy.subtitleRegister
+            submitBtn.textContent = copy.submitRegister
             registerFields.style.display = 'block'
             password.autocomplete = 'new-password'
           } else {
-            subtitle.textContent = '请登录以继续'
-            submitBtn.textContent = '登录'
+            subtitle.textContent = copy.subtitleLogin
+            submitBtn.textContent = copy.submitLogin
             registerFields.style.display = 'none'
             password.autocomplete = 'current-password'
           }
@@ -1043,7 +1179,7 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
           }
         })
         .catch(function () {
-          errorEl.textContent = '无法连接认证服务，请刷新重试'
+          errorEl.textContent = copy.errStatusFailed
         })
 
       captchaRefresh.addEventListener('click', function () { void loadChallenge() })
@@ -1054,11 +1190,11 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
       }
 
       function redeemInvite(token) {
-        subtitle.textContent = '正在通过一次性邀请登录…'
+        subtitle.textContent = copy.subtitleInvite
         submitBtn.disabled = true
         fetch('/api/auth/invite/redeem', {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', 'x-dsh-locale': uiLocale },
           body: JSON.stringify({ token: token })
         })
           .then(function (res) {
@@ -1068,8 +1204,8 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
               return
             }
             return res.json().catch(function () { return {} }).then(function (data) {
-              setError((data && data.error) || '一次性登录邀请无效或已过期，请重新生成。')
-              subtitle.textContent = '请登录以继续'
+              setError((data && data.error) || copy.errInviteInvalid)
+              subtitle.textContent = copy.subtitleLogin
               submitBtn.disabled = false
               // A lockout or server failure may not have consumed the token;
               // keep the fragment so a refresh can retry. Client errors and
@@ -1078,8 +1214,8 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
             })
           })
           .catch(function () {
-            setError('兑换结果不确定，请刷新页面确认是否已登录。')
-            subtitle.textContent = '请登录以继续'
+            setError(copy.errInviteUncertain)
+            subtitle.textContent = copy.subtitleLogin
             submitBtn.disabled = false
           })
       }
@@ -1090,15 +1226,15 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
         var user = username.value.trim()
         var pass = password.value
         if (!user || !pass) {
-          setError('请输入用户名和密码')
+          setError(copy.errMissingCredentials)
           return
         }
         if (mode === 'register' && pass !== passwordConfirm.value) {
-          setError('两次输入的密码不一致')
+          setError(copy.errPasswordMismatch)
           return
         }
         if (sliderVisible() && !hasDragged) {
-          setError('请先拖动拼图块，把它对准缺口')
+          setError(copy.errDragPuzzle)
           return
         }
 
@@ -1111,7 +1247,7 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
         }
         fetch(endpoint, {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', 'x-dsh-locale': uiLocale },
           body: JSON.stringify(payload)
         })
           .then(function (res) {
@@ -1139,7 +1275,7 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
             }
           })
           .catch(function () {
-            setError('登录失败，请重试')
+            setError(copy.errLoginFailed)
           })
           .finally(function () {
             submitBtn.disabled = false

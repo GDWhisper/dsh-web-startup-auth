@@ -126,6 +126,11 @@ export declare class PairingRequestStore {
      */
     list(): PendingPairingRequest[];
     /**
+     * Ids of currently live pending or approved (awaiting delivery) tickets.
+     * Prunes expired entries first so callers can reconcile external directories.
+     */
+    liveIds(): string[];
+    /**
      * Commit the owner's first decision.
      * @param id - request selected after comparing the displayed code.
      * @param decision - allow or deny access.

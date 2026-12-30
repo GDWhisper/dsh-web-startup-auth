@@ -19,10 +19,15 @@
  * an empty ledger with a warning instead of breaking plugin activation: the
  * failure direction is closed (existing sessions stop validating), not open.
  */
+import { type DeviceKind, type RichDeviceInfo } from './device-info.ts';
 /** Displayable device fields derived from the User-Agent header. */
 export interface SessionDevice {
     browser?: string;
     platform?: string;
+    browserVersion?: string;
+    platformVersion?: string;
+    model?: string;
+    kind?: DeviceKind;
 }
 /**
  * How a session entered the ledger when it was not a normal password/invite/
@@ -40,6 +45,12 @@ export interface SessionRecord {
     expiresAt: number;
     browser?: string;
     platform?: string;
+    browserVersion?: string;
+    platformVersion?: string;
+    model?: string;
+    kind?: DeviceKind;
+    /** Optional Device Hub directory UUID linked to this session. */
+    deviceId?: string;
     origin?: SessionOrigin;
     /**
      * True while an adopted session only exists because a WebSocket handshake
@@ -113,6 +124,11 @@ export declare class SessionLedger {
         expiresAt: number;
         browser?: string;
         platform?: string;
+        browserVersion?: string;
+        platformVersion?: string;
+        model?: string;
+        kind?: DeviceKind;
+        deviceId?: string;
         origin?: SessionOrigin;
         deferred?: boolean;
     }): {
@@ -133,6 +149,15 @@ export declare class SessionLedger {
      * @returns true when a deferred record was updated.
      */
     markDelivered(id: string): boolean;
+    /**
+     * Enrich stored device metadata when richer Client Hints arrive on a later
+     * request. Persists only when at least one field actually changed.
+     */
+    updateDevice(id: string, incoming: RichDeviceInfo): boolean;
+    /**
+     * Record the Device Hub directory UUID associated with this session.
+     */
+    setDeviceId(id: string, deviceId: string): boolean;
     /**
      * Read one live record by its stored id.
      * @param id - stored record id (SHA-256 digest).

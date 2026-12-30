@@ -11,6 +11,7 @@
 
 import type { ReactElement } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { getUiLocale, localeFetchHeaders, t as translate, useT, useUiLocale, type MessageKey, type UiLocale } from './i18n.ts'
 import type { DshUpgradeCheckState, DshUpgradeReason } from '../dsh-upgrade.ts'
 import type { DshUpgradeRecord } from '../dsh-upgrade-journal.ts'
 import { isConfirmedWebAuthUnauthorized } from './restart-card.tsx'
@@ -45,12 +46,6 @@ export type DshUpgradeCardProps = {
 
 const client = new DshUpgradeClient()
 
-const READING_TEXT = '正在读取 DSH 升级状态…'
-const CHECKING_TEXT = '正在检查 DSH 版本…'
-const LOAD_FAILED_TEXT = '无法读取 DSH 升级状态，请点击「检查更新」重试。'
-const WAITING_TEXT = '正在升级 DSH 并重启服务，等待服务恢复…'
-const TIMEOUT_TEXT = '升级后 15 分钟内未检测到服务恢复，请检查运行终端、服务日志或执行 dsh web status；也可点击「检查更新」重试。'
-
 /** Initial delay before polling the server after an upgrade starts. */
 const INITIAL_POLL_DELAY_MS = 2000
 /** Delay between consecutive recovery poll requests. */
@@ -62,57 +57,57 @@ const POLL_TIMEOUT_MS = 15 * 60 * 1000
 
 type Notice = { kind: 'error' | 'warning' | 'info'; text: string }
 
-const REASON_TEXT: Partial<Record<DshUpgradeReason, string>> = {
-  missing_app_exit: '当前宿主不支持退出重启，无法自动升级。',
-  random_port: '当前使用随机端口（--port 0）或未正常监听，不支持自动升级。',
-  exit_mode: '当前为退出码托管模式（DSH_WEB_RESTART_MODE=exit），外部管理器可能在安装中途重启服务，无法保证安全；请改用默认自重启模式或在终端手动升级。',
-  no_install_anchor: '无法定位 DSH 的安装位置，无法自动升级，请手动升级后重启。',
-  unreadable_install: '无法读取 DSH 安装信息，无法自动升级，请手动升级后重启。',
-  linked_install: '当前 DSH 为链接安装（npm/pnpm link），请更新链接的源码目录后重启。',
-  unmanaged_install: '未检测到由 npm/pnpm 全局安装的 DSH（例如桌面版内置运行时），无法自动升级，请手动升级。',
-  restart_in_progress: '服务正在重启或停止，请稍后再试。',
-  plugin_update_in_progress: '插件更新正在进行，请稍后再试。',
-  'plugin-manifest-unreadable': '无法读取本插件的 DSH 兼容范围，为避免升级后插件失效，已阻止升级；请重新安装本插件后重试。',
-  no_plugin_manager: '无法读取宿主的 registry 配置，暂时无法检查更新。',
-  no_registry: '未配置 npm registry，无法检查更新。',
-  'host-version-unavailable': '无法读取当前 DSH 宿主版本（升级/回滚健康检查需核对版本号），为避免误判已阻止自动升级，请在终端手动升级。',
+const REASON_KEYS: Partial<Record<DshUpgradeReason, MessageKey>> = {
+  missing_app_exit: 'dshUpgrade.reason.missingAppExit',
+  random_port: 'dshUpgrade.reason.randomPort',
+  exit_mode: 'dshUpgrade.reason.exitMode',
+  no_install_anchor: 'dshUpgrade.reason.noInstallAnchor',
+  unreadable_install: 'dshUpgrade.reason.unreadableInstall',
+  linked_install: 'dshUpgrade.reason.linkedInstall',
+  unmanaged_install: 'dshUpgrade.reason.unmanagedInstall',
+  restart_in_progress: 'dshUpgrade.reason.restartInProgress',
+  plugin_update_in_progress: 'dshUpgrade.reason.pluginUpdateInProgress',
+  'plugin-manifest-unreadable': 'dshUpgrade.reason.pluginManifestUnreadable',
+  no_plugin_manager: 'dshUpgrade.reason.noPluginManager',
+  no_registry: 'dshUpgrade.reason.noRegistry',
+  'host-version-unavailable': 'dshUpgrade.reason.hostVersionUnavailable',
 }
 
-function reasonText(reason: DshUpgradeReason | undefined, state: DshUpgradeCheckState | undefined): string | undefined {
+function reasonText(reason: DshUpgradeReason | undefined, state: DshUpgradeCheckState | undefined, locale: UiLocale): string | undefined {
   if (reason === undefined) return undefined
   if (reason === 'plugin-incompatible') {
-    return formatPluginIncompatibleReason(state)
+    return formatPluginIncompatibleReason(state, locale)
   }
   if (reason === 'rollback-unavailable') {
-    return `当前版本${state?.current === undefined ? '' : ` v${state.current}`} 不在 registry 的可用版本中，无法保证升级失败时自动回滚，已阻止升级。`
+    return translate('dshUpgrade.reason.currentVersionMissing', { version: state?.current === undefined ? '' : ` v${state.current}` }, locale)
   }
   if (reason === 'target-unavailable') {
-    return `目标版本${state?.latest === undefined ? '' : ` v${state.latest}`} 在 registry 中不可用，请稍后重试。`
+    return translate('dshUpgrade.reason.targetVersionMissing', { version: state?.latest === undefined ? '' : ` v${state.latest}` }, locale)
   }
-  return REASON_TEXT[reason]
+  const key = REASON_KEYS[reason]
+  return key !== undefined ? translate(key, undefined, locale) : undefined
 }
 
-function describeState(state: DshUpgradeCheckState): { text: string; tone: 'primary' | 'success' | 'error' | 'muted' } {
+function describeState(state: DshUpgradeCheckState, locale: UiLocale): { text: string; tone: 'primary' | 'success' | 'error' | 'muted' } {
+  const channel = state.channel === 'next' ? 'next' : state.channel === 'latest' ? 'latest' : translate('dshUpgrade.channelOfficial', undefined, locale)
   switch (state.status) {
     case 'current':
-      return { text: `当前已是最新可用版本 v${state.latest ?? state.current}（${state.channel === 'next' ? 'next' : state.channel === 'latest' ? 'latest' : '官方'} 通道）。`, tone: 'success' }
+      return { text: translate('dshUpgrade.upToDate', { version: state.latest ?? state.current, channel }, locale), tone: 'success' }
     case 'available':
-      return { text: `发现新版本 v${state.latest ?? ''}（当前 v${state.current}，${state.channel === 'next' ? 'next' : state.channel === 'latest' ? 'latest' : '官方'} 通道）。`, tone: 'primary' }
+      return { text: translate('dshUpgrade.available', { latest: state.latest ?? '', current: state.current, channel }, locale), tone: 'primary' }
     case 'blocked':
-      return { text: `发现 v${state.latest ?? ''}，但无法安全升级：${reasonText(state.reason, state) ?? state.message ?? '预检未通过。'}`, tone: 'error' }
+      return { text: translate('dshUpgrade.blocked', { latest: state.latest ?? '', reason: reasonText(state.reason, state, locale) ?? state.message ?? translate('dshUpgrade.blockedFallback', undefined, locale) }, locale), tone: 'error' }
     case 'unsupported':
-      return { text: reasonText(state.reason, state) ?? state.message ?? '当前环境不支持自动升级。', tone: 'primary' }
+      return { text: reasonText(state.reason, state, locale) ?? state.message ?? translate('dshUpgrade.unsupportedFallback', undefined, locale), tone: 'primary' }
     case 'applying':
-      return { text: '正在升级 DSH 并重启服务…', tone: 'primary' }
+      return { text: translate('dshUpgrade.applying', undefined, locale), tone: 'primary' }
     case 'busy':
       return {
-        text: state.reason === 'plugin_update_in_progress'
-          ? '插件更新正在进行，请稍后再试。'
-          : '服务正在重启或停止，请稍后再试。',
+        text: translate(state.reason === 'plugin_update_in_progress' ? 'dshUpgrade.reason.pluginUpdateInProgress' : 'dshUpgrade.reason.restartInProgress', undefined, locale),
         tone: 'muted',
       }
     case 'failed':
-      return { text: state.message !== undefined ? `检查更新失败：${state.message}` : '检查更新失败。', tone: 'error' }
+      return { text: state.message !== undefined ? translate('dshUpgrade.errorWithMessage', { message: state.message }, locale) : translate('dshUpgrade.error', undefined, locale), tone: 'error' }
   }
 }
 
@@ -120,15 +115,15 @@ function toneClass(tone: 'primary' | 'success' | 'error' | 'muted'): string {
   return tone === 'primary' ? '' : `dsh-wsa-status-text--${tone}`
 }
 
-function terminalBanner(record: DshUpgradeRecord | undefined): { tone: 'success' | 'warning' | 'error'; title: string; detail?: string } | undefined {
+function terminalBanner(record: DshUpgradeRecord | undefined, locale: UiLocale): { tone: 'success' | 'warning' | 'error'; title: string; detail?: string } | undefined {
   if (record === undefined || !isDshUpgradeTerminalPhase(record.phase)) return undefined
   if (record.phase === 'succeeded') {
-    return { tone: 'success', title: `已从 v${record.from} 升级到 v${record.to}` }
+    return { tone: 'success', title: translate('dshUpgrade.result.succeeded', { from: record.from, to: record.to }, locale) }
   }
   if (record.phase === 'rolled-back') {
     return {
       tone: 'warning',
-      title: `升级到 v${record.to} 失败，已自动回滚到 v${record.from}`,
+      title: translate('dshUpgrade.result.rolledBack', { to: record.to, from: record.from }, locale),
       ...(record.message === undefined ? {} : { detail: record.message }),
     }
   }
@@ -136,66 +131,66 @@ function terminalBanner(record: DshUpgradeRecord | undefined): { tone: 'success'
     case 'parent-timeout':
       return {
         tone: 'error',
-        title: `升级到 v${record.to} 未执行（未修改任何文件）`,
-        detail: '等待当前 DSH 进程退出超时；旧进程可能仍在运行，也可能随后停止。请确认当前服务状态。',
+        title: translate('dshUpgrade.result.parentTimeoutTitle', { to: record.to }, locale),
+        detail: translate('dshUpgrade.result.parentTimeoutDetail', undefined, locale),
       }
     case 'worker-start':
       return {
         tone: 'error',
-        title: `升级到 v${record.to} 未能启动，当前服务未受影响`,
-        detail: record.message ?? '后台升级进程未能启动或未响应，可稍后重试。',
+        title: translate('dshUpgrade.result.workerStartTitle', { to: record.to }, locale),
+        detail: record.message ?? translate('dshUpgrade.result.workerStartDetail', undefined, locale),
       }
     case 'target-not-stopped':
       return {
         tone: 'error',
-        title: `升级到 v${record.to} 失败，新服务未退出且未能自动回滚`,
+        title: translate('dshUpgrade.result.targetNotStoppedTitle', { to: record.to }, locale),
         ...(record.message === undefined ? {} : { detail: record.message }),
       }
     case 'rollback-failed':
       return {
         tone: 'error',
-        title: `升级到 v${record.to} 失败，且未能恢复旧版本`,
-        detail: `${record.message ?? '请在终端运行 dsh web status 并查看升级日志。'} 点「知道了」仅关闭此提示，存储备份目录（.storage-backup）会保留供人工恢复，完成恢复后请手动删除该备份目录。`,
+        title: translate('dshUpgrade.result.rollbackFailedTitle', { to: record.to }, locale),
+        detail: translate('dshUpgrade.result.rollbackFailedDetail', { message: record.message ?? translate('dshUpgrade.result.rollbackFailedFallback', undefined, locale) }, locale),
       }
     case 'worker-error':
       return {
         tone: 'error',
-        title: `升级到 v${record.to} 失败（状态未知）`,
+        title: translate('dshUpgrade.result.unknownTitle', { to: record.to }, locale),
         ...(record.message === undefined ? {} : { detail: record.message }),
       }
     case 'worker-lost':
       return {
         tone: 'error',
-        title: `升级到 v${record.to} 中断（状态未知）`,
-        detail: record.message ?? '升级 worker 提前退出，请在终端确认服务状态与升级日志。',
+        title: translate('dshUpgrade.result.workerLostTitle', { to: record.to }, locale),
+        detail: record.message ?? translate('dshUpgrade.result.workerLostDetail', undefined, locale),
       }
     default:
       return {
         tone: 'error',
-        title: `升级到 v${record.to} 失败`,
-        detail: record.message ?? '请查看升级日志或运行 dsh web status 确认当前服务状态。',
+        title: translate('dshUpgrade.result.failedTitle', { to: record.to }, locale),
+        detail: record.message ?? translate('dshUpgrade.result.failedDetail', undefined, locale),
       }
   }
 }
 
-function refusalText(outcome: Extract<DshUpgradeApplyOutcome, { kind: 'refused' }>, state: DshUpgradeCheckState | undefined): string {
-  if (outcome.error === 'upgrade_in_progress') return 'DSH 升级已在进行中，请稍候。'
-  if (outcome.error === 'restart_in_progress') return '服务正在重启或停止，请稍后再试。'
-  if (outcome.error === 'version_changed') return '可用版本已变化，请点击「检查更新」后重试。'
-  if (outcome.error === 'version_not_newer') return '该版本不高于当前运行的 DSH 版本。'
-  if (outcome.error === 'invalid_version') return '目标版本格式无效，请重新检查更新。'
+function refusalText(outcome: Extract<DshUpgradeApplyOutcome, { kind: 'refused' }>, state: DshUpgradeCheckState | undefined, locale: UiLocale): string {
+  if (outcome.error === 'upgrade_in_progress') return translate('dshUpgrade.applyErr.upgradeInProgress', undefined, locale)
+  if (outcome.error === 'restart_in_progress') return translate('dshUpgrade.applyErr.restartInProgress', undefined, locale)
+  if (outcome.error === 'version_changed') return translate('dshUpgrade.applyErr.versionChanged', undefined, locale)
+  if (outcome.error === 'version_not_newer') return translate('dshUpgrade.applyErr.versionNotNewer', undefined, locale)
+  if (outcome.error === 'invalid_version') return translate('dshUpgrade.applyErr.invalidVersion', undefined, locale)
   if (outcome.reason !== undefined) {
-    const text = reasonText(outcome.reason, state)
+    const text = reasonText(outcome.reason, state, locale)
     if (text !== undefined) return text
   }
   if (outcome.error === 'worker_spawn_failed' || outcome.error === 'journal_write_failed' || outcome.error === 'install_plan_failed') {
-    return outcome.message !== undefined ? `无法启动升级：${outcome.message}` : '无法启动升级，请稍后重试。'
+    return outcome.message !== undefined ? translate('dshUpgrade.applyErr.startFailedMsg', { message: outcome.message }, locale) : translate('dshUpgrade.applyErr.startFailed', undefined, locale)
   }
-  if (outcome.error === 'worker_not_ready') return '升级后台进程未能启动，当前服务未受影响。请重试或检查升级日志。'
+  if (outcome.error === 'worker_not_ready') return translate('dshUpgrade.applyErr.workerNotReady', undefined, locale)
   if (outcome.error === 'check_failed') {
-    return outcome.message !== undefined ? `检查更新失败：${outcome.message}` : '检查更新失败，请稍后重试。'
+    return outcome.message !== undefined ? translate('dshUpgrade.applyErr.checkFailedMsg', { message: outcome.message }, locale) : translate('dshUpgrade.applyErr.checkFailed', undefined, locale)
   }
-  return outcome.message !== undefined ? `升级请求被拒绝：${outcome.message}` : '升级请求被拒绝，请稍后重试。'
+  return outcome.message !== undefined ? translate('dshUpgrade.applyErr.rejectedMsg', { message: outcome.message }, locale) : translate('dshUpgrade.applyErr.rejected', undefined, locale)
 }
 
 /**
@@ -203,6 +198,8 @@ function refusalText(outcome: Extract<DshUpgradeApplyOutcome, { kind: 'refused' 
  * snapshotted upgrade outcomes, and recovery polling until the worker finishes.
  */
 export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateAvailable }: DshUpgradeCardProps): ReactElement {
+  const locale = useUiLocale()
+  const t = useT()
   const [prefetch] = useState(takePrefetch)
   const [state, setState] = useState<DshUpgradeCheckState | undefined>(() => {
     const settled = prefetch.settled
@@ -271,7 +268,7 @@ export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateA
       setPolling(false)
       setPollTimedOut(true)
       onBusyChange(false)
-      setNotice({ kind: 'error', text: TIMEOUT_TEXT })
+      setNotice({ kind: 'error', text: translate('dshUpgrade.timeout', undefined, getUiLocale()) })
     }
     const scheduleNext = (delayMs: number): void => {
       if (!pollingActiveRef.current || !mountedRef.current) return
@@ -300,6 +297,7 @@ export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateA
         const res = await fetch(DSH_UPGRADE_STATUS_PATH, {
           credentials: 'same-origin',
           cache: 'no-store',
+          headers: localeFetchHeaders(),
           signal: controller.signal,
         })
         if (!pollingActiveRef.current || !mountedRef.current) return
@@ -414,7 +412,8 @@ export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateA
         setLoadError(client.lastError())
       } else {
         const reason = client.lastError()
-        setNotice({ kind: 'error', text: reason !== undefined ? `无法读取 DSH 升级状态（${reason}），请稍后重试。` : '无法读取 DSH 升级状态，请稍后重试。' })
+        const active = getUiLocale()
+        setNotice({ kind: 'error', text: reason !== undefined ? translate('dshUpgrade.loadFailedReason', { reason }, active) : translate('dshUpgrade.loadFailed', undefined, active) })
       }
     } finally {
       setChecking(false)
@@ -436,7 +435,7 @@ export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateA
       }
       setRequesting(false)
       onBusyChange(false)
-      setNotice({ kind: 'error', text: refusalText(outcome, state) })
+        setNotice({ kind: 'error', text: refusalText(outcome, state, getUiLocale()) })
       void client.check(true).then((next) => {
         if (!mountedRef.current) return
         if (next !== undefined) {
@@ -449,7 +448,7 @@ export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateA
       if (!mountedRef.current) return
       setRequesting(false)
       onBusyChange(false)
-      setNotice({ kind: 'error', text: `升级请求失败：${error instanceof Error ? error.message : String(error)}` })
+      setNotice({ kind: 'error', text: translate('dshUpgrade.applyFailed', { message: error instanceof Error ? error.message : String(error) }, getUiLocale()) })
     }
   }, [onBusyChange, requesting, startPolling, state])
 
@@ -465,10 +464,11 @@ export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateA
         return
       }
       if (result.kind === 'active') {
-        setNotice({ kind: 'warning', text: '升级仍在进行中，暂时无法清除记录。' })
+        setNotice({ kind: 'warning', text: translate('dshUpgrade.dismissBusy', undefined, getUiLocale()) })
         return
       }
-      setNotice({ kind: 'error', text: result.message !== undefined ? `清除记录失败：${result.message}` : '清除记录失败，请重试。' })
+      const active = getUiLocale()
+      setNotice({ kind: 'error', text: result.message !== undefined ? translate('dshUpgrade.dismissFailedMsg', { message: result.message }, active) : translate('dshUpgrade.dismissFailed', undefined, active) })
     } finally {
       if (mountedRef.current) setDismissing(false)
     }
@@ -476,28 +476,28 @@ export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateA
 
   const locked = disabled || checking || requesting || polling || dismissing
     || (state?.status === 'applying' && !pollTimedOut)
-  const description = state === undefined ? undefined : describeState(state)
+  const description = state === undefined ? undefined : describeState(state, locale)
   const upgradeable = state?.status === 'available' && typeof state.latest === 'string'
-  const nodeWarning = upgradeable && state?.warning === 'node-incompatible' ? formatNodeWarning(state) : undefined
-  const banner = terminalBanner(state?.upgrade)
-  const currentLabel = state !== undefined && state.current !== '' ? `（当前 v${state.current}）` : ''
+  const nodeWarning = upgradeable && state?.warning === 'node-incompatible' ? formatNodeWarning(state, locale) : undefined
+  const banner = terminalBanner(state?.upgrade, locale)
+  const currentLabel = state !== undefined && state.current !== '' ? t('dshUpgrade.currentSuffix', { version: state.current }) : ''
   const managerHint = state?.capability.manager !== undefined
     ? (state.capability.supported
-        ? `${state.capability.manager} 全局安装 · 升级会替换全局 @deepseek-ai/dsh 并自动重启。`
-        : `${state.capability.manager} 全局安装；当前环境暂不支持自动升级。`)
-    : '需要由 npm/pnpm 全局安装的 DSH（自重启模式）才能自动升级。'
+        ? t('dshUpgrade.descSupported', { manager: state.capability.manager })
+        : t('dshUpgrade.descUnsupported', { manager: state.capability.manager }))
+    : t('dshUpgrade.descNeedGlobal')
 
   return (
     <section className="dsh-wsa-group">
       <div className="dsh-wsa-group-head">
-        <h2 className="dsh-wsa-group-title">DSH 升级</h2>
+        <h2 className="dsh-wsa-group-title">{t('dshUpgrade.title')}</h2>
         <button
           type="button"
           onClick={() => void refresh()}
           disabled={locked}
           className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
         >
-          {checking ? CHECKING_TEXT : '检查更新'}
+          {checking ? t('dshUpgrade.checking') : t('dshUpgrade.check')}
         </button>
       </div>
 
@@ -508,11 +508,11 @@ export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateA
               <div className="dsh-wsa-row-label">DeepSeek Harness{currentLabel}</div>
               <p className={`dsh-wsa-row-desc dsh-wsa-status-text ${checking ? 'dsh-wsa-status-text--muted' : description === undefined ? (loadFailed ? 'dsh-wsa-status-text--error' : 'dsh-wsa-status-text--muted') : toneClass(description.tone)}`}>
                 {checking
-                  ? CHECKING_TEXT
+                  ? t('dshUpgrade.checking')
                   : description === undefined
                     ? (loadFailed
-                        ? (loadError !== undefined ? `无法读取 DSH 升级状态（${loadError}），请点击「检查更新」重试。` : LOAD_FAILED_TEXT)
-                        : READING_TEXT)
+                        ? (loadError !== undefined ? t('dshUpgrade.loadFailedRetryReason', { reason: loadError }) : t('dshUpgrade.loadFailed'))
+                        : t('dshUpgrade.reading'))
                     : description.text}
               </p>
               <p className="dsh-wsa-row-hint">{managerHint}</p>
@@ -525,7 +525,7 @@ export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateA
                   disabled={locked}
                   className="dsh-wsa-btn dsh-wsa-btn--primary dsh-wsa-btn--sm"
                 >
-                  升级到 v{state.latest}
+                  {t('dshUpgrade.upgradeTo', { version: state.latest ?? '' })}
                 </button>
               </div>
             )}
@@ -540,7 +540,7 @@ export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateA
           {upgradeable && confirmApply && (
             <div className="dsh-wsa-confirm-bar">
               <span className="dsh-wsa-confirm-text">
-                将停止当前服务、全局安装 @deepseek-ai/dsh@{state.latest} 并重启，期间网页连接会中断，可能需要数分钟；升级前会自动备份存储文件（工作区、定时任务等），安装或启动失败会尝试自动回滚到 v{state.current} 并恢复这些备份。
+                {t('dshUpgrade.confirmDesc', { version: state.latest ?? '', current: state.current })}
               </span>
               <div className="dsh-wsa-btn-group">
                 <button
@@ -548,7 +548,7 @@ export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateA
                   onClick={() => setConfirmApply(false)}
                   className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
                 >
-                  取消
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="button"
@@ -556,7 +556,7 @@ export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateA
                   disabled={locked}
                   className="dsh-wsa-btn dsh-wsa-btn--danger dsh-wsa-btn--sm"
                 >
-                  确认升级并重启
+                  {t('dshUpgrade.confirmBtn')}
                 </button>
               </div>
             </div>
@@ -564,7 +564,7 @@ export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateA
 
           {polling && (
             <div className="dsh-wsa-notice dsh-wsa-notice--info" role="status">
-              <span>{WAITING_TEXT}</span>
+              <span>{t('dshUpgrade.waiting')}</span>
             </div>
           )}
 
@@ -581,7 +581,7 @@ export function DshUpgradeCard({ takePrefetch, disabled, onBusyChange, onUpdateA
                 className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
                 style={{ flexShrink: 0 }}
               >
-                {dismissing ? '清除中…' : '知道了'}
+                {dismissing ? t('dshUpgrade.dismissing') : t('dshUpgrade.dismiss')}
               </button>
             </div>
           )}

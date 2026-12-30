@@ -15,6 +15,8 @@ import type {
 } from '../dsh-upgrade.ts'
 import type { DshUpgradeFailure, DshUpgradeRecord, DshUpgradePhase } from '../dsh-upgrade-journal.ts'
 
+import { localeFetchHeaders, t as translate, type UiLocale } from './i18n.ts'
+
 export const DSH_UPGRADE_CHECK_PATH = '/api/dsh-upgrade/check'
 export const DSH_UPGRADE_STATUS_PATH = '/api/dsh-upgrade/status'
 export const DSH_UPGRADE_APPLY_PATH = '/api/dsh-upgrade/apply'
@@ -168,23 +170,34 @@ export function parseDshUpgradeStatusState(value: unknown): DshUpgradeStatusStat
  * upgrade the plugin when the registry pre-flight actually confirmed that
  * npm's offered plugin release supports the target DSH version.
  */
-export function formatPluginIncompatibleReason(state: DshUpgradeCheckState | undefined): string {
+export function formatPluginIncompatibleReason(
+  state: DshUpgradeCheckState | undefined,
+  locale?: UiLocale,
+): string {
   const ranges = state?.dshRanges
-  const rangeText = ranges !== undefined && ranges.length > 0 ? `（${ranges.join(' && ')}）` : ''
-  const currentText = state?.pluginVersion !== undefined ? `（v${state.pluginVersion}）` : ''
-  const targetText = state?.latest === undefined ? '目标版本' : `目标版本 v${state.latest}`
-  const head = `${targetText} 超出当前插件${currentText}的兼容范围${rangeText}。`
+  const rangeText = ranges !== undefined && ranges.length > 0
+    ? (locale === 'en' ? ` (${ranges.join(' && ')})` : `（${ranges.join(' && ')}）`)
+    : ''
+  const currentText = state?.pluginVersion !== undefined
+    ? (locale === 'en' ? ` (v${state.pluginVersion})` : `（v${state.pluginVersion}）`)
+    : ''
+  const targetText = state?.latest === undefined
+    ? translate('dshUpgrade.incompat.targetDefault', undefined, locale)
+    : translate('dshUpgrade.incompat.targetVersion', { version: state.latest }, locale)
+  const head = translate('dshUpgrade.incompat.head', { target: targetText, current: currentText, range: rangeText }, locale)
   if (state?.pluginFix === 'upgrade-plugin' && state.latestPluginVersion !== undefined) {
-    return `${head}npm 上最新插件 v${state.latestPluginVersion} 已支持该版本，请先在本页升级插件并重启，再升级 DSH。`
+    return translate('dshUpgrade.incompat.upgradePlugin', { head, latest: state.latestPluginVersion }, locale)
   }
   if (state?.pluginFix === 'source-install') {
-    return `${head}本插件为本地源码 / link 安装（非 npm registry 安装），本页插件升级不适用；请先更新插件代码并重新构建重启（或将插件改用 npm 安装新版），再升级 DSH；也可在终端手动升级 DSH。`
+    return translate('dshUpgrade.incompat.sourceInstall', { head }, locale)
   }
   if (state?.pluginFix === 'wait-plugin') {
-    const verText = state.latestPluginVersion !== undefined ? `（v${state.latestPluginVersion}）` : ''
-    return `${head}npm 上最新插件${verText}也尚未声明支持该 DSH 版本，升级插件暂时无法解决；请等待插件发布适配版本，或在终端手动升级。`
+    const verText = state.latestPluginVersion !== undefined
+      ? (locale === 'en' ? ` (v${state.latestPluginVersion})` : `（v${state.latestPluginVersion}）`)
+      : ''
+    return translate('dshUpgrade.incompat.waitPlugin', { head, latest: verText }, locale)
   }
-  return `${head}请先查看本页插件更新是否有支持该版本的新版插件；若暂无适配版本，需等待插件发布或在终端手动升级。`
+  return translate('dshUpgrade.incompat.unknown', { head }, locale)
 }
 
 /**
@@ -192,8 +205,14 @@ export function formatPluginIncompatibleReason(state: DshUpgradeCheckState | und
  * running Node. Never blocks upgrade; explains official declared range, that
  * npm does not hard-enforce it, and that the worker reuses current Node binary.
  */
-export function formatNodeWarning(state: Pick<DshUpgradeCheckState, 'nodeRange' | 'nodeVersion'>): string {
-  return `官方声明需 Node ${state.nodeRange ?? '更高版本'}（当前 ${state.nodeVersion ?? '未知'}），不在声明范围内但官方未强制限制，仍可升级。注意：升级沿用当前 Node 二进制，nvm 切版本须先重启本服务才生效。`
+export function formatNodeWarning(
+  state: Pick<DshUpgradeCheckState, 'nodeRange' | 'nodeVersion'>,
+  locale?: UiLocale,
+): string {
+  return translate('dshUpgrade.nodeWarning', {
+    range: state.nodeRange ?? (locale === 'en' ? 'a newer version' : '更高版本'),
+    current: state.nodeVersion ?? (locale === 'en' ? 'unknown' : '未知'),
+  }, locale)
 }
 
 export type DshUpgradeApplyOutcome =
@@ -248,6 +267,7 @@ export class DshUpgradeClient {
         const response = await this.fetchImpl(DSH_UPGRADE_CHECK_PATH, {
           credentials: 'same-origin',
           cache: 'no-store',
+          headers: localeFetchHeaders(),
         })
         if (!response.ok) {
           let detail = ''
@@ -263,7 +283,7 @@ export class DshUpgradeClient {
         const state = parseDshUpgradeCheckState(await response.json())
         if (generation !== this.generation) return undefined
         if (state === undefined) {
-          this.lastCheckError = '响应格式无效'
+          this.lastCheckError = translate('update.invalidResponse')
           return undefined
         }
         this.state = state
@@ -272,7 +292,7 @@ export class DshUpgradeClient {
       } catch (error) {
         this.lastCheckError = error instanceof Error && error.message.trim() !== ''
           ? error.message.trim()
-          : '网络请求失败'
+          : translate('update.networkError')
         return undefined
       }
     })()
@@ -294,7 +314,7 @@ export class DshUpgradeClient {
         method: 'POST',
         credentials: 'same-origin',
         cache: 'no-store',
-        headers: { 'content-type': 'application/json' },
+        headers: localeFetchHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ version }),
       })
       if (response.status === 202) {
@@ -327,7 +347,7 @@ export class DshUpgradeClient {
         method: 'POST',
         credentials: 'same-origin',
         cache: 'no-store',
-        headers: { 'content-type': 'application/json' },
+        headers: localeFetchHeaders({ 'content-type': 'application/json' }),
         body: '{}',
       })
       if (response.ok) {

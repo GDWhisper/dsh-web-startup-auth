@@ -10,20 +10,21 @@ import type { ReactElement } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   EVENT_LOG_PAGE_SIZE,
-  LEVEL_LABELS,
-  LEVEL_OPTIONS,
   LogsClient,
   LogsRequestError,
   MAX_EVENT_LOG_OFFSET,
-  SOURCE_LABELS,
-  SOURCE_OPTIONS,
-  TIME_RANGE_OPTIONS,
+  getLevelLabel,
+  getLevelOptions,
+  getSourceLabel,
+  getSourceOptions,
+  getTimeRangeOptions,
   formatLogTime,
   formatMetaEntries,
   formatRetentionHint,
   getEventLogEntrySignature,
   resolveTimeRange,
 } from './logs-store.ts'
+import { getUiLocale, t as translate, useT, useUiLocale, type UiLocale } from './i18n.ts'
 import type {
   EventLogEntry,
   EventLogRetention,
@@ -47,15 +48,15 @@ function entryKey(entry: EventLogEntry, index: number): string {
   return `${entry.ts}|${entry.source}|${entry.event}|${String(index)}`
 }
 
-function formatErrorMessage(error: unknown): string {
+function formatErrorMessage(error: unknown, locale: UiLocale): string {
   if (error instanceof LogsRequestError) {
-    if (error.status === 401) return '登录状态已失效，请重新登录后重试。'
+    if (error.status === 401) return translate('logs.errAuth', undefined, locale)
     return error.message
   }
   if (error instanceof Error && error.message.trim().length > 0) {
     return error.message.trim()
   }
-  return '读取日志失败，请稍后重试。'
+  return translate('logs.errFailed', undefined, locale)
 }
 
 function appendUniqueEntries(current: EventLogEntry[], incoming: EventLogEntry[]): EventLogEntry[] {
@@ -73,6 +74,8 @@ function appendUniqueEntries(current: EventLogEntry[], incoming: EventLogEntry[]
 }
 
 export function LogsCard({ active }: LogsCardProps): ReactElement {
+  const locale = useUiLocale()
+  const t = useT()
   const [level, setLevel] = useState<LevelFilter>('all')
   const [source, setSource] = useState<SourceFilter>('all')
   const [timeRange, setTimeRange] = useState<TimeRangePreset>('all')
@@ -130,7 +133,7 @@ export function LogsCard({ active }: LogsCardProps): ReactElement {
       sinceMs = activeQueryWindowRef.current.sinceMs
       untilMs = activeQueryWindowRef.current.untilMs
     } else {
-      const resolved = resolveTimeRange(params.timeRange, params.customSince, params.customUntil)
+      const resolved = resolveTimeRange(params.timeRange, params.customSince, params.customUntil, Date.now(), getUiLocale())
       if (!resolved.ok) {
         cancelInFlight()
         setLoading(false)
@@ -183,7 +186,7 @@ export function LogsCard({ active }: LogsCardProps): ReactElement {
       setHasFetched(true)
     } catch (err) {
       if (isAbortError(err) || abortRef.current !== controller) return
-      setError(formatErrorMessage(err))
+      setError(formatErrorMessage(err, getUiLocale()))
       setHasFetched(true)
     } finally {
       if (abortRef.current === controller) {
@@ -270,7 +273,7 @@ export function LogsCard({ active }: LogsCardProps): ReactElement {
   }
 
   const handleApplyCustomRange = (): void => {
-    const resolved = resolveTimeRange('custom', customSince, customUntil)
+    const resolved = resolveTimeRange('custom', customSince, customUntil, Date.now(), locale)
     if (!resolved.ok) {
       cancelInFlight()
       setLoading(false)
@@ -346,26 +349,26 @@ export function LogsCard({ active }: LogsCardProps): ReactElement {
     || (timeRange !== 'all' && timeRange !== 'custom')
     || (timeRange === 'custom' && (appliedCustom.since.trim().length > 0 || appliedCustom.until.trim().length > 0))
 
-  const retentionHint = formatRetentionHint(retention)
+  const retentionHint = formatRetentionHint(retention, locale)
 
   return (
     <section className="dsh-wsa-group">
       <div className="dsh-wsa-logs-head">
-        <div className="dsh-wsa-group-title">事件日志</div>
+        <div className="dsh-wsa-group-title">{t('logs.title')}</div>
         <button
           type="button"
           onClick={handleRefresh}
           disabled={loading || loadingMore}
           className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
         >
-          {loading ? '加载中…' : '刷新'}
+          {loading ? t('logs.loading') : t('common.refresh')}
         </button>
       </div>
 
       <div className="dsh-wsa-list">
         <div className="dsh-wsa-logs-intro">
           <p className="dsh-wsa-row-desc">
-            记录本插件的认证、策略、服务、更新与轮转事件（前后台启动均生效），不含宿主或其他插件输出。
+            {t('logs.desc')}
           </p>
           {retentionHint.length > 0 && (
             <span className="dsh-wsa-logs-retention">{retentionHint}</span>
@@ -374,34 +377,34 @@ export function LogsCard({ active }: LogsCardProps): ReactElement {
 
         <div className="dsh-wsa-logs-filters">
           <select
-            aria-label="日志级别"
+            aria-label={t('logs.levelAria')}
             value={level}
             onChange={(event) => handleLevelChange(event.target.value as LevelFilter)}
             className="dsh-wsa-select dsh-wsa-logs-select"
           >
-            {LEVEL_OPTIONS.map((option) => (
+            {getLevelOptions(locale).map((option) => (
               <option key={option.value} value={option.value}>{option.label}</option>
             ))}
           </select>
 
           <select
-            aria-label="日志来源"
+            aria-label={t('logs.sourceAria')}
             value={source}
             onChange={(event) => handleSourceChange(event.target.value as SourceFilter)}
             className="dsh-wsa-select dsh-wsa-logs-select"
           >
-            {SOURCE_OPTIONS.map((option) => (
+            {getSourceOptions(locale).map((option) => (
               <option key={option.value} value={option.value}>{option.label}</option>
             ))}
           </select>
 
           <select
-            aria-label="时间范围"
+            aria-label={t('logs.rangeAria')}
             value={timeRange}
             onChange={(event) => handleTimeRangeChange(event.target.value as TimeRangePreset)}
             className="dsh-wsa-select dsh-wsa-logs-select"
           >
-            {TIME_RANGE_OPTIONS.map((option) => (
+            {getTimeRangeOptions(locale).map((option) => (
               <option key={option.value} value={option.value}>{option.label}</option>
             ))}
           </select>
@@ -410,7 +413,7 @@ export function LogsCard({ active }: LogsCardProps): ReactElement {
         {timeRange === 'custom' && (
           <div className="dsh-wsa-logs-custom-range">
             <label className="dsh-wsa-logs-range-field">
-              <span>开始</span>
+              <span>{t('logs.start')}</span>
               <input
                 type="datetime-local"
                 step={1}
@@ -420,7 +423,7 @@ export function LogsCard({ active }: LogsCardProps): ReactElement {
               />
             </label>
             <label className="dsh-wsa-logs-range-field">
-              <span>结束</span>
+              <span>{t('logs.end')}</span>
               <input
                 type="datetime-local"
                 step={1}
@@ -436,7 +439,7 @@ export function LogsCard({ active }: LogsCardProps): ReactElement {
                 disabled={loading || loadingMore}
                 className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
               >
-                应用
+                {t('logs.apply')}
               </button>
               <button
                 type="button"
@@ -444,7 +447,7 @@ export function LogsCard({ active }: LogsCardProps): ReactElement {
                 disabled={loading || loadingMore}
                 className="dsh-wsa-btn dsh-wsa-btn--subtle dsh-wsa-btn--sm"
               >
-                清除
+                {t('logs.clear')}
               </button>
             </div>
           </div>
@@ -465,34 +468,34 @@ export function LogsCard({ active }: LogsCardProps): ReactElement {
               disabled={loading || loadingMore}
               className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm dsh-wsa-logs-retry"
             >
-              重试
+              {t('common.retry')}
             </button>
           </div>
         )}
 
         <div className="dsh-wsa-logs-list">
           {loading && !hasFetched ? (
-            <div className="dsh-wsa-logs-empty">正在读取事件日志…</div>
+            <div className="dsh-wsa-logs-empty">{t('logs.reading')}</div>
           ) : entries.length === 0 ? (
             <div className="dsh-wsa-logs-empty">
               {hasActiveFilter ? (
                 <>
-                  <span>当前筛选条件下无匹配日志</span>
+                  <span>{t('logs.emptyFiltered')}</span>
                   <button
                     type="button"
                     onClick={handleResetFilters}
                     className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
                   >
-                    重置筛选
+                    {t('logs.resetFilters')}
                   </button>
                 </>
               ) : (
-                <span>暂无事件记录</span>
+                <span>{t('logs.empty')}</span>
               )}
             </div>
           ) : (
             entries.map((entry, index) => {
-              const metaItems = formatMetaEntries(entry.meta)
+              const metaItems = formatMetaEntries(entry.meta, locale)
               return (
                 <article
                   key={entryKey(entry, index)}
@@ -501,10 +504,10 @@ export function LogsCard({ active }: LogsCardProps): ReactElement {
                 >
                   <div className="dsh-wsa-logs-item-head">
                     <span className={`dsh-wsa-logs-badge dsh-wsa-logs-badge--${entry.level}`}>
-                      {LEVEL_LABELS[entry.level]}
+                      {getLevelLabel(entry.level, locale)}
                     </span>
                     <span className="dsh-wsa-logs-source">
-                      {SOURCE_LABELS[entry.source]}
+                      {getSourceLabel(entry.source, locale)}
                     </span>
                     <time
                       className="dsh-wsa-logs-time"
@@ -531,10 +534,10 @@ export function LogsCard({ active }: LogsCardProps): ReactElement {
         </div>
 
         <div className="dsh-wsa-logs-footer">
-          <span className="dsh-wsa-logs-count">已显示 {entries.length} 条</span>
+          <span className="dsh-wsa-logs-count">{t('logs.showingCount', { count: entries.length })}</span>
           {hasMore && (
             offset >= MAX_EVENT_LOG_OFFSET ? (
-              <span className="dsh-wsa-logs-count">已达最大翻页上限，请缩小时间范围或筛选条件</span>
+              <span className="dsh-wsa-logs-count">{t('logs.limitReached')}</span>
             ) : (
               <button
                 type="button"
@@ -542,7 +545,7 @@ export function LogsCard({ active }: LogsCardProps): ReactElement {
                 disabled={loading || loadingMore}
                 className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
               >
-                {loadingMore ? '加载中…' : '加载更多'}
+                {loadingMore ? t('logs.loading') : t('logs.loadMore')}
               </button>
             )
           )}

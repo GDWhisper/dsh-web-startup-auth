@@ -12,6 +12,7 @@
 
 import { useEffect } from 'react'
 import type { ReactElement } from 'react'
+import { t as translate, useUiLocale, type UiLocale } from './i18n.ts'
 
 /** Props supplied by the slot registration to the takeover panel. */
 export interface RemoteConnectionTakeoverProps {
@@ -26,11 +27,13 @@ export interface TakeoverSectionSentinelProps {
 }
 
 /**
- * Render the takeover notice in place of the official Remote connection panel.
- * @param props - invoked when the owner chooses the temporary unlock action.
- * @returns The visible substitution for the official settings content.
+ * Pure presentational view for the takeover notice (hook-free for direct tests).
  */
-export function RemoteConnectionTakeover({ onUnlock }: RemoteConnectionTakeoverProps = {}): ReactElement {
+export function RemoteConnectionTakeoverView({
+  onUnlock,
+  locale,
+}: RemoteConnectionTakeoverProps & { locale?: UiLocale } = {}): ReactElement {
+  const t = (key: Parameters<typeof translate>[0]) => translate(key, undefined, locale)
   return (
     <section
       className="dsh-wsa-rc-takeover"
@@ -45,13 +48,13 @@ export function RemoteConnectionTakeover({ onUnlock }: RemoteConnectionTakeoverP
       </span>
       <div className="dsh-wsa-rc-takeover-body">
         <h2 id="dsh-wsa-rc-takeover-title" className="dsh-wsa-rc-takeover-title">
-          远程功能已被「远程&amp;认证」插件接管
+          {t('takeover.title')}
         </h2>
         <p className="dsh-wsa-rc-takeover-copy">
-          官方「远程连接」入口已在此实例停用；访问地址、一次性二维码/登录链接、设备配对与设备管理已由「远程&amp;认证」插件提供，请前往「远程&amp;认证 → 远程访问」使用。
+          {t('takeover.copy')}
         </p>
         <p className="dsh-wsa-rc-takeover-note">
-          此入口默认仅保留说明；需要查看官方界面时可临时解锁，刷新页面或重新进入设置后恢复接管。
+          {t('takeover.note')}
         </p>
         <div className="dsh-wsa-rc-takeover-actions">
           <button
@@ -60,13 +63,23 @@ export function RemoteConnectionTakeover({ onUnlock }: RemoteConnectionTakeoverP
             onClick={() => onUnlock?.()}
             disabled={onUnlock === undefined}
           >
-            解锁
+            {t('takeover.unlock')}
           </button>
-          <span className="dsh-wsa-rc-takeover-hint">仅对当前页面生效</span>
+          <span className="dsh-wsa-rc-takeover-hint">{t('takeover.hint')}</span>
         </div>
       </div>
     </section>
   )
+}
+
+/**
+ * Render the takeover notice in place of the official Remote connection panel.
+ * @param props - invoked when the owner chooses the temporary unlock action.
+ * @returns The visible substitution for the official settings content.
+ */
+export function RemoteConnectionTakeover({ onUnlock }: RemoteConnectionTakeoverProps = {}): ReactElement {
+  const locale = useUiLocale()
+  return <RemoteConnectionTakeoverView onUnlock={onUnlock} locale={locale} />
 }
 
 /**

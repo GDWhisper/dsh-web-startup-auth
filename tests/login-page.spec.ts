@@ -155,9 +155,11 @@ describe('login page one-time invitation', () => {
   })
 
   it('keeps the password form usable when the invitation cannot be redeemed', () => {
-    expect(LOGIN_PAGE_HTML).toContain("subtitle.textContent = '请登录以继续'")
+    expect(LOGIN_PAGE_HTML).toContain('subtitle.textContent = copy.subtitleLogin')
     expect(LOGIN_PAGE_HTML).toContain('submitBtn.disabled = false')
-    expect(LOGIN_PAGE_HTML).toContain("setError((data && data.error) || '一次性登录邀请无效或已过期，请重新生成。')")
+    expect(LOGIN_PAGE_HTML).toContain('setError((data && data.error) || copy.errInviteInvalid)')
+    expect(LOGIN_PAGE_HTML).toContain("errInviteInvalid: '一次性登录邀请无效或已过期，请重新生成。'")
+    expect(LOGIN_PAGE_HTML).toContain("errInviteInvalid: 'This one-time login link is invalid or expired. Please generate a new one.'")
   })
 })
 
@@ -194,15 +196,17 @@ describe('login page device pairing', () => {
   it('renders the countdown, error and terminal states', () => {
     expect(LOGIN_PAGE_HTML).toContain('id="pairing-countdown"')
     expect(LOGIN_PAGE_HTML).toContain('role="timer" aria-live="off"')
-    expect(LOGIN_PAGE_HTML).toContain("'等待管理员批准'")
-    expect(LOGIN_PAGE_HTML).toContain("'剩余 ' + pairingRemainingSeconds() + ' 秒'")
-    expect(LOGIN_PAGE_HTML).toContain("'已批准，正在进入…'")
-    expect(LOGIN_PAGE_HTML).toContain("'配对申请已被拒绝。'")
-    expect(LOGIN_PAGE_HTML).toContain("'已取消配对申请。'")
-    expect(LOGIN_PAGE_HTML).toContain("'配对申请已过期，请重新申请。'")
-    expect(LOGIN_PAGE_HTML).toContain("'重试查询'")
-    expect(LOGIN_PAGE_HTML).toContain("'重新申请'")
-    expect(LOGIN_PAGE_HTML).toContain("'取消申请'")
+    expect(LOGIN_PAGE_HTML).toContain("pairingStatusPending: '等待管理员批准'")
+    expect(LOGIN_PAGE_HTML).toContain("pairingStatusPending: 'Waiting for administrator approval'")
+    expect(LOGIN_PAGE_HTML).toContain("pairingRemaining: '剩余 {seconds} 秒'")
+    expect(LOGIN_PAGE_HTML).toContain("pairingRemaining: '{seconds}s remaining'")
+    expect(LOGIN_PAGE_HTML).toContain("pairingStatusDone: '已批准，正在进入…'")
+    expect(LOGIN_PAGE_HTML).toContain("pairingStatusDenied: '配对申请已被拒绝。'")
+    expect(LOGIN_PAGE_HTML).toContain("pairingStatusCancelled: '已取消配对申请。'")
+    expect(LOGIN_PAGE_HTML).toContain("pairingStatusExpired: '配对申请已过期，请重新申请。'")
+    expect(LOGIN_PAGE_HTML).toContain("pairingRetryStatus: '重试查询'")
+    expect(LOGIN_PAGE_HTML).toContain("pairingReapply: '重新申请'")
+    expect(LOGIN_PAGE_HTML).toContain("pairingCancel: '取消申请'")
   })
 
   it('navigates into the app only after the server reports completion', () => {
@@ -218,7 +222,7 @@ describe('login page device pairing', () => {
     expect(LOGIN_PAGE_HTML).toContain('pairingFinalCheck')
     expect(LOGIN_PAGE_HTML).toContain('pairingTick')
     // Replaying the request after an unknown outcome reuses the same credential.
-    expect(LOGIN_PAGE_HTML).toContain("state.id !== '' ? '重试申请'")
+    expect(LOGIN_PAGE_HTML).toContain("state.id !== '' ? copy.pairingRetryRequest : copy.pairingRequest")
   })
 
   it('bounds every pairing request with a timeout and aborts on cancel', () => {
@@ -233,9 +237,9 @@ describe('login page device pairing', () => {
   it('clears the countdown whenever pairing leaves a live state', () => {
     // Every render resets the countdown first; only pending/poll-error set it.
     expect(LOGIN_PAGE_HTML).toContain("pairingCountdownEl.textContent = ''")
-    expect(LOGIN_PAGE_HTML).toContain("pairingCountdownEl.textContent = '剩余 ' + pairingRemainingSeconds() + ' 秒'")
+    expect(LOGIN_PAGE_HTML).toContain('pairingCountdownEl.textContent = formatRemaining(pairingRemainingSeconds())')
     // Terminal branches never write a countdown value.
-    for (const terminal of ["'配对申请已被拒绝。'", "'已取消配对申请。'", "'配对申请已过期，请重新申请。'"]) {
+    for (const terminal of ['copy.pairingStatusDenied', 'copy.pairingStatusCancelled', 'copy.pairingStatusExpired']) {
       expect(LOGIN_PAGE_HTML).toContain(terminal)
     }
   })

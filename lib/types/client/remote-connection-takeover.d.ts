@@ -10,6 +10,7 @@
  * unmounts.
  */
 import type { ReactElement } from 'react';
+import { type UiLocale } from './i18n.ts';
 /** Props supplied by the slot registration to the takeover panel. */
 export interface RemoteConnectionTakeoverProps {
     /** Dispose the takeover registrations and show the official panel. */
@@ -20,6 +21,12 @@ export interface TakeoverSectionSentinelProps {
     /** Re-arm the takeover once the official settings section unmounts. */
     onLeave?: () => void;
 }
+/**
+ * Pure presentational view for the takeover notice (hook-free for direct tests).
+ */
+export declare function RemoteConnectionTakeoverView({ onUnlock, locale, }?: RemoteConnectionTakeoverProps & {
+    locale?: UiLocale;
+}): ReactElement;
 /**
  * Render the takeover notice in place of the official Remote connection panel.
  * @param props - invoked when the owner chooses the temporary unlock action.

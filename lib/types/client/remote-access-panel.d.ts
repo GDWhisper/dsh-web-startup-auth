@@ -7,10 +7,16 @@
  * React state for the lifetime of the open settings panel only.
  */
 import type { ReactElement } from 'react';
+import { type UiLocale } from './i18n.ts';
 interface RemoteDevice {
     id: string;
     browser?: string;
+    browserVersion?: string;
     platform?: string;
+    platformVersion?: string;
+    model?: string;
+    kind?: 'phone' | 'tablet' | 'desktop' | 'browser';
+    deviceId?: string;
     origin?: string;
     current: boolean;
     online: boolean;
@@ -32,7 +38,7 @@ export type DeviceMetaInput = Pick<RemoteDevice, 'current' | 'origin' | 'created
  * 「本机免登录」 row would therefore claim an expiry that does not exist, and
  * `createdAt` is an adoption timestamp rather than a login.
  */
-export declare function deviceMeta(device: DeviceMetaInput, format?: (ms: number) => string): string;
+export declare function deviceMeta(device: DeviceMetaInput, format?: (ms: number) => string, locale?: UiLocale): string;
 /**
  * Render the remote-access tab content.
  * @param props - active-tab flag and whether admin registration is still pending.

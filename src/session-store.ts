@@ -31,6 +31,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname } from 'node:path'
+import { mergeDeviceInfo, type DeviceKind, type RichDeviceInfo } from './device-info.ts'
 
 /** Current on-disk format version. */
 const LEDGER_VERSION = 1
@@ -42,6 +43,10 @@ const DEFAULT_MAX_RECORDS = 512
 export interface SessionDevice {
   browser?: string
   platform?: string
+  browserVersion?: string
+  platformVersion?: string
+  model?: string
+  kind?: DeviceKind
 }
 
 /**
@@ -61,6 +66,12 @@ export interface SessionRecord {
   expiresAt: number
   browser?: string
   platform?: string
+  browserVersion?: string
+  platformVersion?: string
+  model?: string
+  kind?: DeviceKind
+  /** Optional Device Hub directory UUID linked to this session. */
+  deviceId?: string
   origin?: SessionOrigin
   /**
    * True while an adopted session only exists because a WebSocket handshake
@@ -198,6 +209,11 @@ export class SessionLedger {
         expiresAt: candidate.expiresAt,
         ...(typeof candidate.browser === 'string' && candidate.browser !== '' ? { browser: candidate.browser } : {}),
         ...(typeof candidate.platform === 'string' && candidate.platform !== '' ? { platform: candidate.platform } : {}),
+        ...(typeof candidate.browserVersion === 'string' && candidate.browserVersion !== '' ? { browserVersion: candidate.browserVersion } : {}),
+        ...(typeof candidate.platformVersion === 'string' && candidate.platformVersion !== '' ? { platformVersion: candidate.platformVersion } : {}),
+        ...(typeof candidate.model === 'string' && candidate.model !== '' ? { model: candidate.model } : {}),
+        ...(candidate.kind === 'phone' || candidate.kind === 'tablet' || candidate.kind === 'desktop' || candidate.kind === 'browser' ? { kind: candidate.kind } : {}),
+        ...(typeof candidate.deviceId === 'string' && candidate.deviceId !== '' ? { deviceId: candidate.deviceId } : {}),
         ...(candidate.origin === 'legacy' || candidate.origin === 'loopback' ? { origin: candidate.origin } : {}),
         ...(candidate.deferred === true ? { deferred: true } : {}),
       }
@@ -282,6 +298,11 @@ export class SessionLedger {
     expiresAt: number
     browser?: string
     platform?: string
+    browserVersion?: string
+    platformVersion?: string
+    model?: string
+    kind?: DeviceKind
+    deviceId?: string
     origin?: SessionOrigin
     deferred?: boolean
   }): {
@@ -298,6 +319,11 @@ export class SessionLedger {
       expiresAt: input.expiresAt,
       ...(input.browser !== undefined ? { browser: input.browser } : {}),
       ...(input.platform !== undefined ? { platform: input.platform } : {}),
+      ...(input.browserVersion !== undefined ? { browserVersion: input.browserVersion } : {}),
+      ...(input.platformVersion !== undefined ? { platformVersion: input.platformVersion } : {}),
+      ...(input.model !== undefined ? { model: input.model } : {}),
+      ...(input.kind !== undefined ? { kind: input.kind } : {}),
+      ...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
       ...(input.origin !== undefined ? { origin: input.origin } : {}),
       ...(input.deferred === true ? { deferred: true } : {}),
     }
@@ -339,6 +365,72 @@ export class SessionLedger {
     } catch (error) {
       record.deferred = true
       throw error
+    }
+    return true
+  }
+
+  /**
+   * Enrich stored device metadata when richer Client Hints arrive on a later
+   * request. Persists only when at least one field actually changed.
+   */
+  updateDevice(id: string, incoming: RichDeviceInfo): boolean {
+    const record = this.records.get(id)
+    if (record === undefined) return false
+    const existing: RichDeviceInfo = {
+      ...(record.browser !== undefined ? { browser: record.browser } : {}),
+      ...(record.browserVersion !== undefined ? { browserVersion: record.browserVersion } : {}),
+      ...(record.platform !== undefined ? { platform: record.platform } : {}),
+      ...(record.platformVersion !== undefined ? { platformVersion: record.platformVersion } : {}),
+      ...(record.model !== undefined ? { model: record.model } : {}),
+      ...(record.kind !== undefined ? { kind: record.kind } : {}),
+    }
+    const merged = mergeDeviceInfo(existing, incoming)
+    if (
+      merged.browser === record.browser
+      && merged.browserVersion === record.browserVersion
+      && merged.platform === record.platform
+      && merged.platformVersion === record.platformVersion
+      && merged.model === record.model
+      && merged.kind === record.kind
+    ) {
+      return false
+    }
+    const previous = { ...record }
+    if (merged.browser !== undefined) record.browser = merged.browser
+    else delete record.browser
+    if (merged.browserVersion !== undefined) record.browserVersion = merged.browserVersion
+    else delete record.browserVersion
+    if (merged.platform !== undefined) record.platform = merged.platform
+    else delete record.platform
+    if (merged.platformVersion !== undefined) record.platformVersion = merged.platformVersion
+    else delete record.platformVersion
+    if (merged.model !== undefined) record.model = merged.model
+    else delete record.model
+    if (merged.kind !== undefined) record.kind = merged.kind
+    else delete record.kind
+    try {
+      this.save()
+    } catch {
+      this.records.set(id, previous)
+      return false
+    }
+    return true
+  }
+
+  /**
+   * Record the Device Hub directory UUID associated with this session.
+   */
+  setDeviceId(id: string, deviceId: string): boolean {
+    const record = this.records.get(id)
+    if (record === undefined || record.deviceId === deviceId) return false
+    const previous = record.deviceId
+    record.deviceId = deviceId
+    try {
+      this.save()
+    } catch {
+      if (previous === undefined) delete record.deviceId
+      else record.deviceId = previous
+      return false
     }
     return true
   }

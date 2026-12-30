@@ -22,6 +22,7 @@ import { LogsCard } from './logs-card.tsx'
 import { RemoteAccessPanel } from './remote-access-panel.tsx'
 import { registerRemoteConnectionTakeover, type ClientSlotRegistrar } from './remote-connection-slot.ts'
 import { RemoteConnectionTakeover } from './remote-connection-takeover.tsx'
+import { attachClientLocale, localeFetchHeaders, SECTION_LABELS, t as translate, useT, useUiLocale } from './i18n.ts'
 
 /**
  * Service required before the section can be registered. The settings
@@ -43,9 +44,6 @@ export const inject = ['slots']
 
 /** Stable registration id inside the settings section list. */
 const SECTION_ID = 'auth'
-
-/** Nav label, and the only DOM-visible identity of our nav row (see installAuthNavIcon). */
-const SECTION_LABEL = '远程&认证'
 
 /** Marks a nav row whose glyph was already swapped, so neither React nor the observer loops. */
 const GLYPH_ATTR = 'data-dsh-auth-nav-icon'
@@ -349,7 +347,8 @@ function useAbout(): AboutBody | undefined {
 function swapNavGlyph(): void {
   if (document.querySelector(`[${GLYPH_ATTR}]`)) return
   for (const label of document.querySelectorAll('nav button span')) {
-    if (label.textContent?.trim() !== SECTION_LABEL) continue
+    const text = label.textContent?.trim()
+    if (text === undefined || !SECTION_LABELS.includes(text)) continue
     const button = label.closest('button')
     const gear = button?.querySelector('svg')
     if (!button || !gear || button.hasAttribute(GLYPH_ATTR)) continue
@@ -1845,6 +1844,8 @@ function GitHubMark(): ReactElement {
  * outcome inline.
  */
 export function AuthSection(props: PropsRuntime<'settings.section'>): ReactElement {
+  const locale = useUiLocale()
+  const t = useT()
   const { username, registered, session, trusted, failed, refresh, setUsername } = useAccountStatus()
   /** True only when no admin exists yet (`registered` is undefined while loading). */
   const needsRegistration = registered === false
@@ -1950,26 +1951,26 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
   const signOut = useCallback(async () => {
     setAuthBusy(true)
     try {
-      const res = await fetch('/api/auth/logout', { method: 'POST' })
+      const res = await fetch('/api/auth/logout', { method: 'POST', headers: localeFetchHeaders() })
       if (!res.ok) throw new Error('logout failed')
       window.location.href = '/login'
     } catch {
       setAuthBusy(false)
       setConfirmingSignOut(false)
-      flash({ kind: 'error', text: '退出失败，请重试', owner: 'account' })
+      flash({ kind: 'error', text: translate('account.logoutFailed', undefined, locale), owner: 'account' })
     }
-  }, [flash])
+  }, [flash, locale])
 
   const changePassword = useCallback(async () => {
     if (newPassword !== confirm) {
-      flash({ kind: 'error', text: '两次输入的新密码不一致', owner: 'password' })
+      flash({ kind: 'error', text: translate('password.mismatch', undefined, locale), owner: 'password' })
       return
     }
     setAuthBusy(true)
     try {
       const res = await fetch('/api/auth/change-password', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: localeFetchHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ oldPassword, newPassword }),
       })
       const data = (await res.json()) as { error?: string }
@@ -1977,16 +1978,16 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
         setOldPassword('')
         setNewPassword('')
         setConfirm('')
-        flash({ kind: 'ok', text: '密码已修改', owner: 'password' })
+        flash({ kind: 'ok', text: translate('password.ok', undefined, locale), owner: 'password' })
       } else {
-        flash({ kind: 'error', text: data.error ?? '修改失败，请重试', owner: 'password' })
+        flash({ kind: 'error', text: data.error ?? translate('common.updateFailed', undefined, locale), owner: 'password' })
       }
     } catch {
-      flash({ kind: 'error', text: '修改失败，请重试', owner: 'password' })
+      flash({ kind: 'error', text: translate('common.updateFailed', undefined, locale), owner: 'password' })
     } finally {
       setAuthBusy(false)
     }
-  }, [oldPassword, newPassword, confirm, flash])
+  }, [oldPassword, newPassword, confirm, flash, locale])
 
   const toggleLoopbackLoginCheck = useCallback(async (next: boolean) => {
     // Enabling requires an admin account — the backend refuses the flag before
@@ -1994,7 +1995,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
     // as a bare 400 here. Send the caller to the only page that can create it
     // instead; the switch stays off and can be flipped once they return.
     if (registered === false) {
-      flash({ kind: 'error', text: '尚未设置管理员账号，正在前往注册页…', owner: 'policy' })
+      flash({ kind: 'error', text: translate('common.needsAdminRedirect', undefined, locale), owner: 'policy' })
       window.setTimeout(() => { window.location.href = '/login' }, 1200)
       return
     }
@@ -2002,7 +2003,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
     try {
       const res = await fetch('/api/auth/policy', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: localeFetchHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ requireLoopbackLogin: next }),
       })
       const data = (await res.json()) as { error?: string; requireLoopbackLogin?: boolean }
@@ -2014,23 +2015,23 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
           // does not have, so the SPA behind this tab is already 401-ing.
           // Re-reading the status would only reword the card — send the caller
           // to sign in instead, which is what "本机地址将要求登录" means here.
-          flash({ kind: 'ok', text: '已启用：本机地址将要求登录，正在前往登录页…', owner: 'policy' })
+          flash({ kind: 'ok', text: translate('policy.loopbackEnabledRedirect', undefined, locale), owner: 'policy' })
           window.setTimeout(() => { window.location.href = '/login' }, 1200)
           return
         }
         // The trust verdict behind `authenticated` moved even when this caller
         // keeps its session, so the account card has to be re-read.
         refresh()
-        flash({ kind: 'ok', text: next ? '已启用：本机地址将要求登录' : '已关闭：本机访问免登录', owner: 'policy' })
+        flash({ kind: 'ok', text: translate(next ? 'policy.loopbackEnabled' : 'policy.loopbackDisabled', undefined, locale), owner: 'policy' })
       } else {
-        flash({ kind: 'error', text: data.error ?? '修改失败，请重试', owner: 'policy' })
+        flash({ kind: 'error', text: data.error ?? translate('common.updateFailed', undefined, locale), owner: 'policy' })
       }
     } catch {
-      flash({ kind: 'error', text: '修改失败，请重试', owner: 'policy' })
+      flash({ kind: 'error', text: translate('common.updateFailed', undefined, locale), owner: 'policy' })
     } finally {
       setAuthBusy(false)
     }
-  }, [flash, refresh, registered, signedIn, setLoopbackLoginCheck])
+  }, [flash, refresh, registered, signedIn, setLoopbackLoginCheck, locale])
 
   /**
    * Flips the slider-puzzle switch. Unlike the loopback switch this can never
@@ -2041,7 +2042,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
    */
   const toggleSlideVerification = useCallback(async (next: boolean) => {
     if (registered === false) {
-      flash({ kind: 'error', text: '尚未设置管理员账号，正在前往注册页…', owner: 'challenge' })
+      flash({ kind: 'error', text: translate('common.needsAdminRedirect', undefined, locale), owner: 'challenge' })
       window.setTimeout(() => { window.location.href = '/login' }, 1200)
       return
     }
@@ -2049,7 +2050,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
     try {
       const res = await fetch('/api/auth/challenge-policy', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: localeFetchHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ slideVerification: next }),
       })
       const data = (await res.json()) as { error?: string; slideVerification?: unknown }
@@ -2057,18 +2058,18 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
         setSlideVerification(data.slideVerification === true)
         flash({
           kind: 'ok',
-          text: next ? '已开启：登录时出现拼图验证' : '已关闭：登录不再出现拼图验证',
+          text: translate(next ? 'policy.challengeEnabled' : 'policy.challengeDisabled', undefined, locale),
           owner: 'challenge',
         })
       } else {
-        flash({ kind: 'error', text: data.error ?? '修改失败，请重试', owner: 'challenge' })
+        flash({ kind: 'error', text: data.error ?? translate('common.updateFailed', undefined, locale), owner: 'challenge' })
       }
     } catch {
-      flash({ kind: 'error', text: '修改失败，请重试', owner: 'challenge' })
+      flash({ kind: 'error', text: translate('common.updateFailed', undefined, locale), owner: 'challenge' })
     } finally {
       setAuthBusy(false)
     }
-  }, [flash, registered, setSlideVerification])
+  }, [flash, registered, setSlideVerification, locale])
 
   /** Persists the selected session lifetime immediately on change (mirrors
    * the policy toggle: load via hook, save on interaction, flash the outcome). */
@@ -2077,29 +2078,29 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
     try {
       const res = await fetch('/api/auth/session-max-age', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: localeFetchHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ days: next }),
       })
       const data = (await res.json()) as { error?: string; days?: number }
       if (res.ok) {
         if (typeof data.days === 'number') setSessionMaxAgeDays(data.days)
-        flash({ kind: 'ok', text: `已保存：会话有效期 ${next} 天（对新登录的会话生效）`, owner: 'sessionMaxAge' })
+        flash({ kind: 'ok', text: translate('policy.sessionSaved', { days: next }, locale), owner: 'sessionMaxAge' })
       } else {
-        flash({ kind: 'error', text: data.error ?? '修改失败，请重试', owner: 'sessionMaxAge' })
+        flash({ kind: 'error', text: data.error ?? translate('common.updateFailed', undefined, locale), owner: 'sessionMaxAge' })
       }
     } catch {
-      flash({ kind: 'error', text: '修改失败，请重试', owner: 'sessionMaxAge' })
+      flash({ kind: 'error', text: translate('common.updateFailed', undefined, locale), owner: 'sessionMaxAge' })
     } finally {
       setAuthBusy(false)
     }
-  }, [flash, setSessionMaxAgeDays])
+  }, [flash, setSessionMaxAgeDays, locale])
 
   const changeUsername = useCallback(async () => {
     setAuthBusy(true)
     try {
       const res = await fetch('/api/auth/change-username', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: localeFetchHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ newUsername, currentPassword: usernamePassword }),
       })
       const data = (await res.json()) as { error?: string; username?: string }
@@ -2107,28 +2108,28 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
         setNewUsername('')
         setUsernamePassword('')
         if (typeof data.username === 'string') setUsername(data.username)
-        flash({ kind: 'ok', text: '用户名已更新', owner: 'username' })
+        flash({ kind: 'ok', text: translate('username.ok', undefined, locale), owner: 'username' })
       } else {
-        flash({ kind: 'error', text: data.error ?? '修改失败，请重试', owner: 'username' })
+        flash({ kind: 'error', text: data.error ?? translate('common.updateFailed', undefined, locale), owner: 'username' })
       }
     } catch {
-      flash({ kind: 'error', text: '修改失败，请重试', owner: 'username' })
+      flash({ kind: 'error', text: translate('common.updateFailed', undefined, locale), owner: 'username' })
     } finally {
       setAuthBusy(false)
     }
-  }, [newUsername, usernamePassword, flash, setUsername])
+  }, [newUsername, usernamePassword, flash, setUsername, locale])
 
   return (
     <div className="dsh-wsa-wrap">
       <header className="dsh-wsa-header">
-        <h1 className="dsh-wsa-title">远程&amp;认证</h1>
-        <p className="dsh-wsa-subtitle">管理管理员账号、远程访问、登录保护策略与服务运行状态。</p>
+        <h1 className="dsh-wsa-title">{t('section.title')}</h1>
+        <p className="dsh-wsa-subtitle">{t('section.subtitle')}</p>
       </header>
 
       <div
         className="dsh-wsa-tabs"
         role="tablist"
-        aria-label="远程&认证分区"
+        aria-label={t('tabs.ariaLabel')}
         onKeyDown={handleTabKeyDown}
       >
         <button
@@ -2142,7 +2143,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
           className="dsh-wsa-tab"
           onClick={() => setActiveTab('account')}
         >
-          账号与安全
+          {t('tabs.account')}
         </button>
         <button
           ref={accessTabRef}
@@ -2155,7 +2156,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
           className="dsh-wsa-tab"
           onClick={() => setActiveTab('access')}
         >
-          远程访问
+          {t('tabs.remote')}
         </button>
         <button
           ref={systemTabRef}
@@ -2168,12 +2169,12 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
           className="dsh-wsa-tab"
           onClick={() => setActiveTab('system')}
         >
-          <span>更新与服务</span>
+          <span>{t('tabs.updates')}</span>
           {(hasUpdate || hasDshUpdate) && (
-            <span className="dsh-wsa-tab-new" aria-label="有可用更新">NEW</span>
+            <span className="dsh-wsa-tab-new" aria-label={t('tabs.newBadgeAria')}>NEW</span>
           )}
           {restartAttention && (
-            <span className="dsh-wsa-tab-dot" aria-label="需要重启" title="需要重启" />
+            <span className="dsh-wsa-tab-dot" aria-label={t('tabs.restartDotAria')} title={t('tabs.restartDotAria')} />
           )}
         </button>
         <button
@@ -2187,7 +2188,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
           className="dsh-wsa-tab"
           onClick={() => setActiveTab('logs')}
         >
-          日志
+          {t('tabs.logs')}
         </button>
       </div>
 
@@ -2207,8 +2208,8 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, minWidth: 0 }}>
               <NoticeIcon kind="error" />
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                <span className="dsh-wsa-notice-title">尚未设置管理员账号</span>
-                <span>请先完成首次注册，再开启本机登录校验或拼图验证。</span>
+                <span className="dsh-wsa-notice-title">{t('account.needsAdminTitle')}</span>
+                <span>{t('account.needsAdminDesc')}</span>
               </div>
             </div>
             <button
@@ -2216,14 +2217,14 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
               onClick={() => { window.location.href = '/login' }}
               className="dsh-wsa-btn dsh-wsa-btn--primary dsh-wsa-btn--sm"
             >
-              前往设置管理员账号
+              {t('account.goRegister')}
             </button>
           </div>
         )}
 
         {!needsRegistration && (
           <section className="dsh-wsa-group">
-            <h2 className="dsh-wsa-group-title">账号</h2>
+            <h2 className="dsh-wsa-group-title">{t('account.groupTitle')}</h2>
             <div className="dsh-wsa-list">
               <div className="dsh-wsa-row-stack">
                 <div className="dsh-wsa-row-main">
@@ -2234,20 +2235,20 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
                     <div className="dsh-wsa-row-label">
                       {!statusUnknown
                         ? signedIn
-                          ? `当前登录：${username ?? '管理员'}`
-                          : `管理员账号：${username ?? '管理员'}`
-                        : '登录状态'}
+                          ? t('account.statusLoggedIn', { username: username ?? t('account.adminFallback') })
+                          : t('account.statusAdmin', { username: username ?? t('account.adminFallback') })
+                        : t('account.statusLabel')}
                     </div>
                     <p className="dsh-wsa-row-desc">
                       {failed
-                        ? '无法读取登录状态，请重新打开此设置页。'
+                        ? t('account.statusLoadFailed')
                         : statusUnknown
-                          ? '正在读取登录状态…'
+                          ? t('account.statusLoading')
                           : signedIn
-                            ? '当前浏览器已通过管理员会话认证。'
+                            ? t('account.statusAuthedDesc')
                             : signedOut
-                              ? '当前未登录，或登录已失效。'
-                              : '本机地址免登录；需要强制登录时，打开下方「本机登录校验」开关。'}
+                              ? t('account.statusUnauthedDesc')
+                              : t('account.statusLoopbackDesc')}
                     </p>
                   </div>
                   {!statusUnknown && signedIn && (
@@ -2259,17 +2260,17 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
                           disabled={busy}
                           className="dsh-wsa-btn dsh-wsa-btn--danger-outline dsh-wsa-btn--sm"
                         >
-                          退出登录
+                          {t('account.logout')}
                         </button>
                         {confirmingSignOut && (
                           <div
                             role="alertdialog"
-                            aria-label="确认退出登录"
+                            aria-label={t('account.logoutConfirmAria')}
                             className="dsh-wsa-popover dsh-wsa-popover--right"
                           >
                             <div aria-hidden="true" className="dsh-wsa-popover-arrow" />
                             <div className="dsh-wsa-popover-text">
-                              退出登录将回到登录页
+                              {t('account.logoutConfirmText')}
                             </div>
                             <div className="dsh-wsa-popover-actions">
                               <button
@@ -2278,7 +2279,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
                                 disabled={busy}
                                 className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
                               >
-                                取消
+                                {t('common.cancel')}
                               </button>
                               <button
                                 type="button"
@@ -2286,7 +2287,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
                                 disabled={busy}
                                 className="dsh-wsa-btn dsh-wsa-btn--danger dsh-wsa-btn--sm"
                               >
-                                确认退出
+                                {t('account.logoutConfirmBtn')}
                               </button>
                             </div>
                           </div>
@@ -2301,7 +2302,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
                         onClick={() => { window.location.href = '/login' }}
                         className="dsh-wsa-btn dsh-wsa-btn--primary dsh-wsa-btn--sm"
                       >
-                        前往登录
+                        {t('account.goLogin')}
                       </button>
                     </div>
                   )}
@@ -2342,8 +2343,8 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
                     className="dsh-wsa-row-body"
                     style={{ flex: 1, minWidth: 0, alignItems: 'flex-start', textAlign: 'left' }}
                   >
-                    <span className="dsh-wsa-row-label">修改用户名</span>
-                    <span className="dsh-wsa-row-desc">更新管理员登录用户名，需验证当前密码。</span>
+                    <span className="dsh-wsa-row-label">{t('username.title')}</span>
+                    <span className="dsh-wsa-row-desc">{t('username.desc')}</span>
                   </span>
                   <span
                     className="dsh-wsa-disclosure-chevron"
@@ -2362,7 +2363,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
                     }}
                   >
                     <label className="dsh-wsa-field">
-                      新用户名
+                      {t('username.newLabel')}
                       <input
                         type="text"
                         value={newUsername}
@@ -2372,7 +2373,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
                       />
                     </label>
                     <label className="dsh-wsa-field">
-                      当前密码
+                      {t('username.currentPwdLabel')}
                       <input
                         type="password"
                         value={usernamePassword}
@@ -2387,7 +2388,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
                         disabled={busy}
                         className="dsh-wsa-btn dsh-wsa-btn--primary dsh-wsa-btn--sm"
                       >
-                        修改用户名
+                        {t('username.submit')}
                       </button>
                     </div>
                   </form>
@@ -2428,8 +2429,8 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
                     className="dsh-wsa-row-body"
                     style={{ flex: 1, minWidth: 0, alignItems: 'flex-start', textAlign: 'left' }}
                   >
-                    <span className="dsh-wsa-row-label">修改密码</span>
-                    <span className="dsh-wsa-row-desc">修改管理员登录密码，需验证当前密码。</span>
+                    <span className="dsh-wsa-row-label">{t('password.title')}</span>
+                    <span className="dsh-wsa-row-desc">{t('password.desc')}</span>
                   </span>
                   <span
                     className="dsh-wsa-disclosure-chevron"
@@ -2448,7 +2449,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
                     }}
                   >
                     <label className="dsh-wsa-field">
-                      当前密码
+                      {t('password.currentLabel')}
                       <input
                         type="password"
                         value={oldPassword}
@@ -2458,7 +2459,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
                       />
                     </label>
                     <label className="dsh-wsa-field">
-                      新密码
+                      {t('password.newLabel')}
                       <input
                         type="password"
                         value={newPassword}
@@ -2468,7 +2469,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
                       />
                     </label>
                     <label className="dsh-wsa-field">
-                      确认新密码
+                      {t('password.confirmLabel')}
                       <input
                         type="password"
                         value={confirm}
@@ -2483,7 +2484,7 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
                         disabled={busy}
                         className="dsh-wsa-btn dsh-wsa-btn--primary dsh-wsa-btn--sm"
                       >
-                        修改密码
+                        {t('password.submit')}
                       </button>
                     </div>
                   </form>
@@ -2503,24 +2504,24 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
         )}
 
         <section className="dsh-wsa-group">
-          <h2 className="dsh-wsa-group-title">认证策略</h2>
+          <h2 className="dsh-wsa-group-title">{t('policy.groupTitle')}</h2>
           <div className="dsh-wsa-list">
             <div className="dsh-wsa-row-stack">
               <div className="dsh-wsa-row-main">
                 <div className="dsh-wsa-row-body">
-                  <div className="dsh-wsa-row-label">本机登录校验</div>
+                  <div className="dsh-wsa-row-label">{t('policy.loopbackTitle')}</div>
                   <p className="dsh-wsa-row-desc">
                     {needsRegistration
-                      ? '设置管理员账号后可启用此开关：启用后本机地址也要求登录。'
+                      ? t('policy.loopbackNeedsAdmin')
                       : loopbackLoginCheck === undefined
-                        ? '正在读取登录要求…'
-                        : '若启用，本机地址将要求登录，建议在多人共享服务器、需禁止同机其他账号免登录时启用。'}
+                        ? t('policy.loopbackLoading')
+                        : t('policy.loopbackDesc')}
                   </p>
                 </div>
                 <div className="dsh-wsa-row-control">
                   <label
                     className={`dsh-wsa-switch${loopbackLoginCheck === true ? ' is-on' : ''}${busy || loopbackLoginCheck === undefined ? ' is-disabled' : ''}`}
-                    aria-label="本机登录校验"
+                    aria-label={t('policy.loopbackTitle')}
                   >
                     <input
                       type="checkbox"
@@ -2547,20 +2548,20 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
             <div className="dsh-wsa-row-stack">
               <div className="dsh-wsa-row-main">
                 <div className="dsh-wsa-row-body">
-                  <div className="dsh-wsa-row-label">登录拼图验证</div>
+                  <div className="dsh-wsa-row-label">{t('policy.challengeTitle')}</div>
                   <p className="dsh-wsa-row-desc">
-                    应网友要求加上了没什么用的防人机验证，有兴趣可以开启试试 XD
+                    {t('policy.challengeDesc')}
                   </p>
                   {(needsRegistration || slideVerification === undefined) && (
                     <p className="dsh-wsa-row-hint">
-                      {needsRegistration ? '需先设置管理员账号才能开启。' : '正在读取设置…'}
+                      {needsRegistration ? t('policy.challengeNeedsAdmin') : t('policy.challengeLoading')}
                     </p>
                   )}
                 </div>
                 <div className="dsh-wsa-row-control">
                   <label
                     className={`dsh-wsa-switch${slideVerification === true ? ' is-on' : ''}${busy || slideVerification === undefined ? ' is-disabled' : ''}`}
-                    aria-label="登录拼图验证"
+                    aria-label={t('policy.challengeTitle')}
                   >
                     <input
                       type="checkbox"
@@ -2588,25 +2589,25 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
               <div className="dsh-wsa-row-stack">
                 <div className="dsh-wsa-row-main">
                   <div className="dsh-wsa-row-body">
-                    <div className="dsh-wsa-row-label">会话有效期</div>
+                    <div className="dsh-wsa-row-label">{t('policy.sessionTitle')}</div>
                     <p className="dsh-wsa-row-desc">
-                      登录后会话 cookie 的有效天数。调整后对新登录的会话生效，已登录的会话不受影响。
+                      {t('policy.sessionDesc')}
                     </p>
                   </div>
                   <div className="dsh-wsa-row-control">
                     {sessionMaxAgeDays === undefined ? (
-                      <span className="dsh-wsa-row-desc">正在读取…</span>
+                      <span className="dsh-wsa-row-desc">{t('policy.sessionLoading')}</span>
                     ) : (
                       <span className="dsh-wsa-select-wrap">
                         <select
-                          aria-label="会话有效期"
+                          aria-label={t('policy.sessionTitle')}
                           value={sessionMaxAgeDays}
                           disabled={busy}
                           onChange={(event) => void saveSessionMaxAge(Number(event.target.value))}
                           className="dsh-wsa-select"
                         >
                           {SESSION_MAX_AGE_CHOICES.map((days) => (
-                            <option key={days} value={days}>{days} 天</option>
+                            <option key={days} value={days}>{t('policy.sessionDays', { days })}</option>
                           ))}
                         </select>
                         <span className="dsh-wsa-select-chevron" aria-hidden="true">
@@ -2691,14 +2692,14 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
       {about !== undefined && (about.version !== undefined || about.repository !== undefined) && (
         <footer className="dsh-wsa-footer">
           <span className="dsh-wsa-footer-meta">
-            {about.version !== undefined ? `dsh-web-startup-auth · 版本 v${about.version}` : 'dsh-web-startup-auth'}
+            {about.version !== undefined ? t('about.version', { version: about.version }) : 'dsh-web-startup-auth'}
           </span>
           {about.repository !== undefined && (
             <a
               href={about.repository}
               target="_blank"
               rel="noopener noreferrer"
-              aria-label="在 GitHub 打开本插件仓库"
+              aria-label={t('about.githubAria')}
               className="dsh-wsa-link"
             >
               <GitHubMark />
@@ -2722,13 +2723,20 @@ export function AuthSection(props: PropsRuntime<'settings.section'>): ReactEleme
  * @param ctx - client root context.
  */
 export function apply(ctx: Context): void {
+  const disposeLocale = attachClientLocale(ctx as unknown as {
+    get?: (name: string) => unknown
+    on?: (event: string, listener: (snapshot: { active?: string }) => void) => (() => void) | void
+  })
+  if (typeof (ctx as unknown as { effect?: (fn: () => () => void, label?: string) => void }).effect === 'function') {
+    (ctx as unknown as { effect: (fn: () => () => void, label?: string) => void }).effect(() => disposeLocale, 'dsh-web-startup-auth: locale')
+  }
   const slots = (ctx as unknown as { slots?: ClientSlotRegistrar }).slots
   if (slots !== undefined) {
     slots.inject('settings.section', () => slots.register({
       name: 'settings.section',
       id: SECTION_ID,
       order: 100,
-      label: () => SECTION_LABEL,
+      label: () => translate('section.label'),
     }, AuthSection))
     registerRemoteConnectionTakeover(slots, RemoteConnectionTakeover, (slot, error) => {
       console.warn(`[dsh-web-startup-auth] 官方“远程连接”接管注册失败（${slot}）：`, error)

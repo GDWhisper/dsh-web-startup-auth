@@ -12,7 +12,7 @@ import {
   type ClientSlotSpec,
 } from '../src/client/remote-connection-slot.ts'
 import {
-  RemoteConnectionTakeover,
+  RemoteConnectionTakeoverView,
   TakeoverSectionSentinel,
 } from '../src/client/remote-connection-takeover.tsx'
 
@@ -100,7 +100,7 @@ function findButton(node: unknown): { props: Record<string, unknown> } | undefin
 describe('registerRemoteConnectionTakeover', () => {
   it('names the 「远程&认证」 plugin and offers an unlock button', () => {
     let unlocks = 0
-    const tree = RemoteConnectionTakeover({ onUnlock: () => { unlocks += 1 } })
+    const tree = RemoteConnectionTakeoverView({ onUnlock: () => { unlocks += 1 }, locale: 'zh' })
     const text = collectText(tree)
     expect(text).toContain('远程功能已被「远程&认证」插件接管')
     expect(text).toContain('已由「远程&认证」插件提供')
@@ -114,6 +114,10 @@ describe('registerRemoteConnectionTakeover', () => {
     expect(button?.props.disabled).toBe(false)
     ;(button?.props.onClick as (() => void) | undefined)?.()
     expect(unlocks).toBe(1)
+
+    const enText = collectText(RemoteConnectionTakeoverView({ locale: 'en' }))
+    expect(enText).toContain('Remote features are managed by "Remote & Auth"')
+    expect(enText).toContain('Unlock')
   })
 
   it('waits for both official slots, replaces the panel and shadows only the devices extension', () => {

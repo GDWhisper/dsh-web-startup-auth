@@ -10,11 +10,17 @@
 import type { ReactElement } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
+import { formatDateTime, localeFetchHeaders, t as translate, useT, useUiLocale, type UiLocale } from './i18n.ts'
 
 interface RemoteDevice {
   id: string
   browser?: string
+  browserVersion?: string
   platform?: string
+  platformVersion?: string
+  model?: string
+  kind?: 'phone' | 'tablet' | 'desktop' | 'browser'
+  deviceId?: string
   origin?: string
   current: boolean
   online: boolean
@@ -64,20 +70,6 @@ const PAIRING_POLL_MS = 2000
 const REQUEST_TIMEOUT_MS = 15000
 const NOTICE_MS = 6000
 
-function formatTime(ms: number): string {
-  try {
-    return new Intl.DateTimeFormat('zh-CN', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(ms))
-  } catch {
-    return new Date(ms).toLocaleString()
-  }
-}
-
 function formatRemaining(ms: number): string {
   const total = Math.max(0, Math.ceil(ms / 1000))
   const minutes = Math.floor(total / 60)
@@ -85,13 +77,30 @@ function formatRemaining(ms: number): string {
   return `${minutes}:${String(seconds).padStart(2, '0')}`
 }
 
-function deviceLabel(device: RemoteDevice): string {
-  const browser = device.browser ?? ''
-  const platform = device.platform ?? ''
+function shortVer(version: string | undefined): string | undefined {
+  if (version === undefined || version === '') return undefined
+  const parts = version.split('.')
+  if (parts.length <= 2) return version
+  return parts[1] === '0' ? parts[0] : `${parts[0]}.${parts[1]}`
+}
+
+function deviceLabel(device: RemoteDevice, locale?: UiLocale): string {
+  const browserVer = shortVer(device.browserVersion)
+  const browser = device.browser !== undefined && device.browser !== ''
+    ? (browserVer !== undefined ? `${device.browser} ${browserVer}` : device.browser)
+    : ''
+  const platformVer = shortVer(device.platformVersion)
+  const platform = device.platform !== undefined && device.platform !== ''
+    ? (platformVer !== undefined ? `${device.platform} ${platformVer}` : device.platform)
+    : ''
+  const model = device.model ?? ''
+  if (model !== '' && browser !== '') return `${model} · ${browser}`
+  if (model !== '' && platform !== '') return `${model} · ${platform}`
   if (browser !== '' && platform !== '') return `${browser} · ${platform}`
   if (browser !== '') return browser
   if (platform !== '') return platform
-  return '未知设备'
+  if (model !== '') return model
+  return translate('remote.deviceUnknown', undefined, locale)
 }
 
 /** Device fields used by the row's secondary line. */
@@ -105,12 +114,20 @@ export type DeviceMetaInput = Pick<RemoteDevice, 'current' | 'origin' | 'created
  * 「本机免登录」 row would therefore claim an expiry that does not exist, and
  * `createdAt` is an adoption timestamp rather than a login.
  */
-export function deviceMeta(device: DeviceMetaInput, format: (ms: number) => string = formatTime): string {
-  const who = device.current ? '当前浏览器' : device.origin === 'loopback' ? '本机浏览器' : '其他设备'
+export function deviceMeta(
+  device: DeviceMetaInput,
+  format: (ms: number) => string = formatDateTime,
+  locale?: UiLocale,
+): string {
+  const who = device.current
+    ? translate('remote.deviceWhoCurrent', undefined, locale)
+    : device.origin === 'loopback'
+      ? translate('remote.deviceWhoLoopback', undefined, locale)
+      : translate('remote.deviceWhoOther', undefined, locale)
   if (device.origin === 'loopback') {
-    return `${who} · 记录于 ${format(device.createdAt)} · 免登录不设到期时间`
+    return translate('remote.deviceMetaLoopback', { who, created: format(device.createdAt) }, locale)
   }
-  return `${who} · 最近登录 ${format(device.createdAt)} · 到期 ${format(device.expiresAt)}`
+  return translate('remote.deviceMetaNormal', { who, created: format(device.createdAt), expires: format(device.expiresAt) }, locale)
 }
 
 /** Display a pairing code in two groups, matching the login page. */
@@ -225,6 +242,8 @@ function Notice({ notice }: { notice: AccessNoticeState | undefined }): ReactEle
  * @returns the address card, invitation card and device list.
  */
 export function RemoteAccessPanel({ active, registrationPending }: Props): ReactElement {
+  const locale = useUiLocale()
+  const t = useT()
   const [data, setData] = useState<RemoteAccessState | undefined>(undefined)
   const [adopted, setAdopted] = useState(false)
   const [loadError, setLoadError] = useState<string | undefined>(undefined)
@@ -272,9 +291,9 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
       current = controller
       const timeout = window.setTimeout(() => { controller.abort() }, REQUEST_TIMEOUT_MS)
       try {
-        const res = await fetch('/api/remote/access', { cache: 'no-store', signal: controller.signal })
+        const res = await fetch('/api/remote/access', { cache: 'no-store', headers: localeFetchHeaders(), signal: controller.signal })
         if (res.status === 401) {
-          if (!cancelled) setLoadError('登录状态已失效，请重新登录。')
+          if (!cancelled) setLoadError(translate('remote.loadExpired', undefined, locale))
           return
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
@@ -286,10 +305,10 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
       } catch (error) {
         if (cancelled) return
         if (error instanceof DOMException && error.name === 'AbortError') {
-          setLoadError('读取远程访问状态超时，请重试。')
+          setLoadError(translate('remote.loadTimeout', undefined, locale))
           return
         }
-        setLoadError('无法读取远程访问状态，请重试。')
+        setLoadError(translate('remote.loadFailed', undefined, locale))
       } finally {
         window.clearTimeout(timeout)
         if (current === controller) current = undefined
@@ -303,7 +322,7 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
       current?.abort()
       window.clearInterval(timer)
     }
-  }, [active, reloadToken])
+  }, [active, reloadToken, locale])
 
   useEffect(() => {
     if (!active) return
@@ -316,10 +335,10 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
     if (invite === undefined) return
     const timeout = window.setTimeout(() => {
       setInvite(current => current === invite ? undefined : current)
-      showNotice({ area: 'invite', kind: 'info', text: '一次性登录邀请已过期，请重新生成。' })
+      showNotice({ area: 'invite', kind: 'info', text: translate('remote.inviteExpired', undefined, locale) })
     }, Math.max(0, invite.expiresAt - Date.now()))
     return () => { window.clearTimeout(timeout) }
-  }, [invite, showNotice])
+  }, [invite, showNotice, locale])
 
   useEffect(() => {
     if (!active) return
@@ -339,11 +358,11 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
       current = controller
       const timeout = window.setTimeout(() => { controller.abort() }, REQUEST_TIMEOUT_MS)
       try {
-        const res = await fetch('/api/remote/pairing', { cache: 'no-store', signal: controller.signal })
+        const res = await fetch('/api/remote/pairing', { cache: 'no-store', headers: localeFetchHeaders(), signal: controller.signal })
         if (cancelled) return
         if (res.status === 401) {
           setPairing(undefined)
-          setPairingError('登录状态已失效，请重新登录。')
+          setPairingError(translate('remote.loadExpired', undefined, locale))
           schedule(PAIRING_POLL_MS)
           return
         }
@@ -361,9 +380,9 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
         if (cancelled) return
         setPairing(undefined)
         if (error instanceof DOMException && error.name === 'AbortError') {
-          setPairingError('读取配对申请超时，请重试。')
+          setPairingError(translate('remote.pairingLoadTimeout', undefined, locale))
         } else {
-          setPairingError('无法读取配对申请，请重试。')
+          setPairingError(translate('remote.pairingLoadFailed', undefined, locale))
         }
         schedule(PAIRING_POLL_MS)
       } finally {
@@ -378,14 +397,14 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
       current?.abort()
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [active, pairingReload])
+  }, [active, pairingReload, locale])
 
   const base = normalizeBase(data?.publicUrl ?? '') ?? baseFromLocation()
   const usableBase = base !== undefined && !isUnusableHost(base.hostname)
   const baseWarning = base === undefined
-    ? '无法解析当前访问地址。'
+    ? t('remote.addressUnparsed')
     : !usableBase
-      ? '当前访问地址是回环或通配地址，另一台设备无法访问。请用局域网 IP 访问，或启动时设置 --public-url。'
+      ? t('remote.addressUnusable')
       : undefined
   const httpWarning = base?.protocol === 'http:'
 
@@ -413,7 +432,7 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
     try {
       const res = await fetch('/api/remote/pairing/decide', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: localeFetchHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ id: request.id, decision }),
         signal: controller.signal,
       })
@@ -422,7 +441,7 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
         showNotice({
           area: 'pairing',
           kind: 'error',
-          text: typeof body.error === 'string' ? body.error : '无法确认审批结果，请刷新列表后再试。',
+          text: typeof body.error === 'string' ? body.error : translate('remote.pairingDecideFailed', undefined, locale),
         })
         setPairingReload(value => value + 1)
         return
@@ -434,20 +453,20 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
         showNotice({
           area: 'pairing',
           kind: body.result === 'approved' ? 'success' : 'info',
-          text: body.result === 'approved' ? '已批准配对申请，正在等待对方浏览器登录。' : '已拒绝配对申请。',
+          text: translate(body.result === 'approved' ? 'remote.pairingApproved' : 'remote.pairingDenied', undefined, locale),
         })
       } else {
-        showNotice({ area: 'pairing', kind: 'info', text: '该申请已失效或不在待审批状态。' })
+        showNotice({ area: 'pairing', kind: 'info', text: translate('remote.pairingGone', undefined, locale) })
       }
       setPairingReload(value => value + 1)
     } catch {
-      showNotice({ area: 'pairing', kind: 'error', text: '无法确认审批结果，请刷新列表后再试。' })
+      showNotice({ area: 'pairing', kind: 'error', text: translate('remote.pairingDecideFailed', undefined, locale) })
       setPairingReload(value => value + 1)
     } finally {
       window.clearTimeout(timeout)
       setPairingBusy(undefined)
     }
-  }, [busy, pairingBusy, showNotice])
+  }, [busy, pairingBusy, showNotice, locale])
 
   const generateInvite = useCallback(async () => {
     if (busy !== null || !usableBase || base === undefined || registrationPending) return
@@ -456,7 +475,7 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
     try {
       const res = await fetch('/api/remote/invite', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: localeFetchHeaders({ 'content-type': 'application/json' }),
         body: '{}',
       })
       const body = await res.json().catch(() => ({})) as {
@@ -475,7 +494,7 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
         showNotice({
           area: 'invite',
           kind: 'error',
-          text: typeof body.error === 'string' ? body.error : '生成登录邀请失败，请重试',
+          text: typeof body.error === 'string' ? body.error : translate('remote.inviteCreateFailed', undefined, locale),
         })
         return
       }
@@ -484,11 +503,11 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
       setNow(Date.now())
       setConfirmingDevice(undefined)
     } catch {
-      showNotice({ area: 'invite', kind: 'error', text: '生成登录邀请失败，请重试' })
+      showNotice({ area: 'invite', kind: 'error', text: translate('remote.inviteCreateFailed', undefined, locale) })
     } finally {
       setBusy(null)
     }
-  }, [busy, usableBase, base, registrationPending, showNotice])
+  }, [busy, usableBase, base, registrationPending, showNotice, locale])
 
   const cancelInvite = useCallback(async () => {
     if (busy !== null) return
@@ -496,30 +515,30 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
     try {
       const res = await fetch('/api/remote/invite/cancel', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: localeFetchHeaders({ 'content-type': 'application/json' }),
         body: '{}',
       })
       if (!res.ok) {
-        showNotice({ area: 'invite', kind: 'error', text: '取消登录邀请失败，请重试' })
+        showNotice({ area: 'invite', kind: 'error', text: translate('remote.inviteCancelFailed', undefined, locale) })
         return
       }
       setInvite(undefined)
-      showNotice({ area: 'invite', kind: 'info', text: '已取消一次性登录邀请。' })
+      showNotice({ area: 'invite', kind: 'info', text: translate('remote.inviteCancelled', undefined, locale) })
     } catch {
-      showNotice({ area: 'invite', kind: 'error', text: '取消登录邀请失败，请重试' })
+      showNotice({ area: 'invite', kind: 'error', text: translate('remote.inviteCancelFailed', undefined, locale) })
     } finally {
       setBusy(null)
     }
-  }, [busy, showNotice])
+  }, [busy, showNotice, locale])
 
   const copy = useCallback(async (area: AccessNoticeState['area'], text: string, success: string) => {
     const copied = await copyText(text)
     showNotice({
       area,
       kind: copied ? 'success' : 'error',
-      text: copied ? success : '复制失败，请手动选择并复制。',
+      text: copied ? success : translate('remote.copyFailed', undefined, locale),
     })
-  }, [showNotice])
+  }, [showNotice, locale])
 
   const revokeDevice = useCallback(async (device: RemoteDevice) => {
     if (busy !== null) return
@@ -528,7 +547,7 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
     try {
       const res = await fetch('/api/remote/devices/revoke', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: localeFetchHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ id: device.id }),
       })
       const body = await res.json().catch(() => ({})) as { error?: unknown }
@@ -536,18 +555,18 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
         showNotice({
           area: 'devices',
           kind: 'error',
-          text: typeof body.error === 'string' ? body.error : '退出设备失败，请重试',
+          text: typeof body.error === 'string' ? body.error : translate('remote.deviceLogoutFailed', undefined, locale),
         })
         return
       }
-      showNotice({ area: 'devices', kind: 'success', text: `已退出 ${deviceLabel(device)} 的登录。` })
+      showNotice({ area: 'devices', kind: 'success', text: translate('remote.deviceLogoutOk', { device: deviceLabel(device, locale) }, locale) })
       reload()
     } catch {
-      showNotice({ area: 'devices', kind: 'error', text: '退出设备失败，请重试' })
+      showNotice({ area: 'devices', kind: 'error', text: translate('remote.deviceLogoutFailed', undefined, locale) })
     } finally {
       setBusy(null)
     }
-  }, [busy, reload, showNotice])
+  }, [busy, reload, showNotice, locale])
 
   const loading = data === undefined && loadError === undefined
   const remainingMs = invite === undefined ? 0 : invite.expiresAt - now
@@ -558,7 +577,7 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
         <div className="dsh-wsa-notice dsh-wsa-notice--error" role="alert">
           <span>{loadError}</span>
           <button type="button" className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm" onClick={reload}>
-            重试
+            {t('common.retry')}
           </button>
         </div>
       )}
@@ -567,7 +586,7 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
         <div className="dsh-wsa-list">
           <div className="dsh-wsa-row">
             <div className="dsh-wsa-row-body">
-              <div className="dsh-wsa-row-label">正在读取远程访问状态…</div>
+              <div className="dsh-wsa-row-label">{t('remote.loading')}</div>
             </div>
           </div>
         </div>
@@ -577,9 +596,9 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
         <>
           <section className="dsh-wsa-group">
             <div className="dsh-wsa-group-head">
-              <h2 className="dsh-wsa-group-title">访问地址</h2>
+              <h2 className="dsh-wsa-group-title">{t('remote.addressTitle')}</h2>
               <button type="button" className="dsh-wsa-btn dsh-wsa-btn--subtle dsh-wsa-btn--sm" onClick={reload}>
-                刷新
+                {t('common.refresh')}
               </button>
             </div>
             <div className="dsh-wsa-list">
@@ -587,17 +606,17 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
                 <div className="dsh-wsa-row-main">
                   <div className="dsh-wsa-row-body">
                     <div className="dsh-wsa-row-label">
-                      {data.publicUrl !== undefined ? '对外访问地址' : '当前访问地址'}
+                      {data.publicUrl !== undefined ? t('remote.addressPublic') : t('remote.addressCurrent')}
                     </div>
                     <p className="dsh-wsa-row-desc">
-                      <code className="dsh-wsa-code">{base?.href ?? '无法解析访问地址'}</code>
+                      <code className="dsh-wsa-code">{base?.href ?? t('remote.addressUnparsed')}</code>
                     </p>
                     {baseWarning !== undefined && (
                       <p className="dsh-wsa-access-warning">{baseWarning}</p>
                     )}
                     {httpWarning && (
                       <p className="dsh-wsa-access-warning">
-                        当前为 HTTP 明文连接，登录凭据会明文传输；请仅在可信局域网使用，或配置 HTTPS。
+                        {t('remote.addressHttpWarn')}
                       </p>
                     )}
                   </div>
@@ -606,9 +625,9 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
                       type="button"
                       className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
                       disabled={base === undefined}
-                      onClick={() => { if (base !== undefined) void copy('address', base.href, '已复制访问地址。') }}
+                      onClick={() => { if (base !== undefined) void copy('address', base.href, t('remote.addressCopied')) }}
                     >
-                      复制地址
+                      {t('remote.addressCopy')}
                     </button>
                   </div>
                 </div>
@@ -618,20 +637,20 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
           </section>
 
           <section className="dsh-wsa-group">
-            <h2 className="dsh-wsa-group-title">一次性登录</h2>
+            <h2 className="dsh-wsa-group-title">{t('remote.inviteTitle')}</h2>
             <div className="dsh-wsa-list">
               <div className="dsh-wsa-row-stack">
                 <div className="dsh-wsa-row-main">
                   <div className="dsh-wsa-row-body">
-                    <div className="dsh-wsa-row-label">二维码 / 登录链接</div>
+                    <div className="dsh-wsa-row-label">{t('remote.inviteLabel')}</div>
                     <p className="dsh-wsa-row-desc">
-                      在另一台设备的浏览器中扫码或打开链接即可登录一次；邀请只能使用一次，默认 2 分钟内有效。
+                      {t('remote.inviteDesc')}
                     </p>
                     {registrationPending && (
-                      <p className="dsh-wsa-row-hint">尚未设置管理员账号，无法生成登录邀请。</p>
+                      <p className="dsh-wsa-row-hint">{t('remote.inviteNeedsAdmin')}</p>
                     )}
                     {!usableBase && !registrationPending && (
-                      <p className="dsh-wsa-row-hint">当前访问地址无法供另一台设备使用，请先修正访问地址。</p>
+                      <p className="dsh-wsa-row-hint">{t('remote.inviteBadAddress')}</p>
                     )}
                   </div>
                   <div className="dsh-wsa-row-control">
@@ -642,7 +661,7 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
                         disabled={busy !== null}
                         onClick={() => { void cancelInvite() }}
                       >
-                        取消
+                        {t('common.cancel')}
                       </button>
                     )}
                     <button
@@ -651,14 +670,14 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
                       disabled={busy !== null || !usableBase || registrationPending}
                       onClick={() => { void generateInvite() }}
                     >
-                      {busy === 'invite' ? '生成中…' : invite !== undefined ? '重新生成' : '生成二维码'}
+                      {busy === 'invite' ? t('remote.inviteGenerating') : invite !== undefined ? t('remote.inviteRegenerate') : t('remote.inviteGenerate')}
                     </button>
                   </div>
                 </div>
 
                 {invite !== undefined && (
                   <div className="dsh-wsa-invite">
-                    <div className="dsh-wsa-invite-qr" role="img" aria-label="一次性登录二维码">
+                    <div className="dsh-wsa-invite-qr" role="img" aria-label={t('remote.inviteQrAria')}>
                       <QRCodeSVG
                         value={invite.url}
                         size={196}
@@ -671,16 +690,16 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
                     </div>
                     <div className="dsh-wsa-invite-body">
                       <p className="dsh-wsa-invite-countdown">
-                        有效期还剩 <strong>{formatRemaining(remainingMs)}</strong>，只能使用一次。
+                        {t('remote.inviteRemaining', { remaining: formatRemaining(remainingMs) })}
                       </p>
                       <div className="dsh-wsa-invite-linkrow">
                         <code className="dsh-wsa-invite-link">{invite.url}</code>
                         <button
                           type="button"
                           className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
-                          onClick={() => { void copy('invite', invite.url, '已复制一次性登录链接。') }}
+                          onClick={() => { void copy('invite', invite.url, t('remote.inviteCopied')) }}
                         >
-                          复制登录链接
+                          {t('remote.inviteCopy')}
                         </button>
                       </div>
                     </div>
@@ -693,9 +712,9 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
 
           <section className="dsh-wsa-group">
             <div className="dsh-wsa-group-head">
-              <h2 className="dsh-wsa-group-title">配对申请</h2>
+              <h2 className="dsh-wsa-group-title">{t('remote.pairingTitle')}</h2>
               <button type="button" className="dsh-wsa-btn dsh-wsa-btn--subtle dsh-wsa-btn--sm" onClick={reloadPairing}>
-                刷新
+                {t('common.refresh')}
               </button>
             </div>
             {notice?.area === 'pairing' && <Notice notice={notice} />}
@@ -703,24 +722,24 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
               <div className="dsh-wsa-row-stack">
                 <div className="dsh-wsa-row-main">
                   <div className="dsh-wsa-row-body">
-                    <div className="dsh-wsa-row-label">待审批的配对申请</div>
+                    <div className="dsh-wsa-row-label">{t('remote.pairingLabel')}</div>
                     <p className="dsh-wsa-row-desc">
-                      在另一台设备的登录页点击「申请设备配对」，核对两端显示相同的配对码后再批准；配对申请 5 分钟内有效，批准后该浏览器会直接登录。
+                      {t('remote.pairingDesc')}
                     </p>
                     {registrationPending && (
-                      <p className="dsh-wsa-row-hint">尚未设置管理员账号，无法处理配对申请。</p>
+                      <p className="dsh-wsa-row-hint">{t('remote.pairingNeedsAdmin')}</p>
                     )}
                     {pairingError !== undefined && (
                       <div className="dsh-wsa-notice dsh-wsa-notice--error" role="alert">
                         <span>{pairingError}</span>
                         <button type="button" className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm" onClick={reloadPairing}>
-                          重试
+                          {t('common.retry')}
                         </button>
                       </div>
                     )}
                     {pairing !== undefined && pairing.requests.length > 0 && (
                       <p className="dsh-wsa-access-warning">
-                        批准后，该浏览器将获得此应用的完整访问权限，也可以批准其他设备。请确认配对码与对方屏幕一致。
+                        {t('remote.pairingWarn')}
                       </p>
                     )}
                   </div>
@@ -729,8 +748,8 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
               {pairing !== undefined && pairing.requests.length === 0 && (
                 <div className="dsh-wsa-row">
                   <div className="dsh-wsa-row-body">
-                    <div className="dsh-wsa-row-label">当前没有待审批的配对申请</div>
-                    <p className="dsh-wsa-row-desc">另一台设备在登录页发起配对后，这里会显示配对码与来源 IP。</p>
+                    <div className="dsh-wsa-row-label">{t('remote.pairingEmptyTitle')}</div>
+                    <p className="dsh-wsa-row-desc">{t('remote.pairingEmptyDesc')}</p>
                   </div>
                 </div>
               )}
@@ -739,10 +758,13 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
                   <div className="dsh-wsa-row-body">
                     <div className="dsh-wsa-device-title">
                       <code className="dsh-wsa-pairing-code">{formatPairingCode(request.code)}</code>
-                      <span className="dsh-wsa-tag dsh-wsa-tag--current">等待批准</span>
+                      <span className="dsh-wsa-tag dsh-wsa-tag--current">{t('remote.pairingWaiting')}</span>
                     </div>
                     <p className="dsh-wsa-row-desc">
-                      来源 IP {request.sourceIp ?? '未知'} · 剩余约 {formatRemaining(pairingRemainingMs(request))}
+                      {t('remote.pairingMeta', {
+                        ip: request.sourceIp ?? t('remote.pairingUnknownIp'),
+                        remaining: formatRemaining(pairingRemainingMs(request)),
+                      })}
                     </p>
                   </div>
                   <div className="dsh-wsa-row-control">
@@ -753,7 +775,7 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
                         disabled={pairingBusy !== undefined || busy !== null}
                         onClick={() => { void decidePairing(request, 'deny') }}
                       >
-                        拒绝
+                        {t('remote.pairingDeny')}
                       </button>
                       <button
                         type="button"
@@ -761,7 +783,7 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
                         disabled={pairingBusy !== undefined || busy !== null}
                         onClick={() => { void decidePairing(request, 'allow') }}
                       >
-                        {pairingBusy === request.id ? '处理中…' : '批准'}
+                        {pairingBusy === request.id ? t('remote.pairingProcessing') : t('remote.pairingApprove')}
                       </button>
                     </span>
                   </div>
@@ -772,9 +794,9 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
 
           <section className="dsh-wsa-group">
             <div className="dsh-wsa-group-head">
-              <h2 className="dsh-wsa-group-title">设备管理</h2>
+              <h2 className="dsh-wsa-group-title">{t('remote.devicesTitle')}</h2>
               <button type="button" className="dsh-wsa-btn dsh-wsa-btn--subtle dsh-wsa-btn--sm" onClick={reload}>
-                刷新
+                {t('common.refresh')}
               </button>
             </div>
             {notice?.area === 'devices' && <Notice notice={notice} />}
@@ -783,25 +805,26 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
                 ? (
                     <div className="dsh-wsa-row">
                       <div className="dsh-wsa-row-body">
-                        <div className="dsh-wsa-row-label">暂无可管理的登录设备</div>
-                        <p className="dsh-wsa-row-desc">使用管理员账号登录后，会话会出现在这里。</p>
+                        <div className="dsh-wsa-row-label">{t('remote.devicesEmptyTitle')}</div>
+                        <p className="dsh-wsa-row-desc">{t('remote.devicesEmptyDesc')}</p>
                       </div>
                     </div>
                   )
                 : data.devices.map((device) => {
                     const loopback = device.origin === 'loopback'
+                    const label = deviceLabel(device, locale)
                     return (
                       <div key={device.id} className="dsh-wsa-row">
                         <div className="dsh-wsa-row-body">
                           <div className="dsh-wsa-device-title">
-                            <span className="dsh-wsa-row-label">{deviceLabel(device)}</span>
-                            {device.current && <span className="dsh-wsa-tag dsh-wsa-tag--current">当前设备</span>}
-                            {loopback && <span className="dsh-wsa-tag dsh-wsa-tag--loopback">本机免登录</span>}
+                            <span className="dsh-wsa-row-label">{label}</span>
+                            {device.current && <span className="dsh-wsa-tag dsh-wsa-tag--current">{t('remote.deviceCurrent')}</span>}
+                            {loopback && <span className="dsh-wsa-tag dsh-wsa-tag--loopback">{t('remote.deviceLoopbackTag')}</span>}
                             <span className={`dsh-wsa-tag ${device.online ? 'dsh-wsa-tag--online' : 'dsh-wsa-tag--offline'}`}>
-                              {device.online ? '在线' : '离线'}
+                              {device.online ? t('remote.deviceOnline') : t('remote.deviceOffline')}
                             </span>
                           </div>
-                          <p className="dsh-wsa-row-desc">{deviceMeta(device)}</p>
+                          <p className="dsh-wsa-row-desc">{deviceMeta(device, ms => formatDateTime(ms, locale), locale)}</p>
                         </div>
                         <div className="dsh-wsa-row-control">
                           {!device.current && !loopback && (
@@ -811,19 +834,19 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
                                     <button
                                       type="button"
                                       className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
-                                      aria-label={`取消退出 ${deviceLabel(device)}`}
+                                      aria-label={t('remote.deviceCancelLogoutAria', { device: label })}
                                       onClick={() => setConfirmingDevice(undefined)}
                                     >
-                                      取消
+                                      {t('common.cancel')}
                                     </button>
                                     <button
                                       type="button"
                                       className="dsh-wsa-btn dsh-wsa-btn--danger dsh-wsa-btn--sm"
-                                      aria-label={`确认退出 ${deviceLabel(device)}`}
+                                      aria-label={t('remote.deviceConfirmLogoutAria', { device: label })}
                                       disabled={busy !== null}
                                       onClick={() => { void revokeDevice(device) }}
                                     >
-                                      确认退出
+                                      {t('remote.deviceConfirmLogout')}
                                     </button>
                                   </span>
                                 )
@@ -831,11 +854,11 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
                                   <button
                                     type="button"
                                     className="dsh-wsa-btn dsh-wsa-btn--danger-outline dsh-wsa-btn--sm"
-                                    aria-label={`退出 ${deviceLabel(device)} 的登录`}
+                                    aria-label={t('remote.deviceLogoutAria', { device: label })}
                                     disabled={busy !== null}
                                     onClick={() => setConfirmingDevice(device.id)}
                                   >
-                                    退出登录
+                                    {t('remote.deviceLogout')}
                                   </button>
                                 )
                           )}
@@ -846,17 +869,17 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
             </div>
             {adopted && (
               <p className="dsh-wsa-row-hint">
-                已将当前浏览器纳入会话管理；如在线状态未更新，请刷新页面。
+                {t('remote.adoptedNotice')}
               </p>
             )}
             {data.devices.some(device => device.origin === 'loopback') && (
               <p className="dsh-wsa-row-hint">
-                标有「本机免登录」的设备不会在此退出；如需强制本机登录，请到「账号与安全」开启「本机登录校验」。
+                {t('remote.loopbackHint')}
               </p>
             )}
             {!data.currentManaged && (
               <p className="dsh-wsa-row-hint">
-                当前浏览器的会话尚未纳入受管范围；刷新页面或重新登录后可在此管理或退出本设备。
+                {t('remote.unmanagedHint')}
               </p>
             )}
           </section>

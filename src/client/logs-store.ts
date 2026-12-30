@@ -5,6 +5,8 @@
  * formatting / filter helpers so every decision is directly unit-testable.
  */
 
+import { localeFetchHeaders, t as translate, type UiLocale } from './i18n.ts'
+
 export const EVENT_LOG_API_PATH = '/api/remote/logs'
 export const EVENT_LOG_PAGE_SIZE = 100
 export const MAX_EVENT_LOG_OFFSET = 5000
@@ -68,6 +70,10 @@ export const LEVEL_LABELS: Record<EventLogLevel, string> = {
   error: '错误',
 }
 
+export function getLevelLabel(level: EventLogLevel, locale?: UiLocale): string {
+  return translate(`logs.level.${level}`, undefined, locale)
+}
+
 export const SOURCE_LABELS: Record<EventLogSource, string> = {
   auth: '认证',
   policy: '策略',
@@ -76,12 +82,25 @@ export const SOURCE_LABELS: Record<EventLogSource, string> = {
   rotation: '轮转',
 }
 
+export function getSourceLabel(source: EventLogSource, locale?: UiLocale): string {
+  return translate(`logs.source.${source}`, undefined, locale)
+}
+
 export const LEVEL_OPTIONS: ReadonlyArray<SelectOption<LevelFilter>> = [
   { value: 'all', label: '全部级别' },
   { value: 'info', label: LEVEL_LABELS.info },
   { value: 'warn', label: LEVEL_LABELS.warn },
   { value: 'error', label: LEVEL_LABELS.error },
 ]
+
+export function getLevelOptions(locale?: UiLocale): ReadonlyArray<SelectOption<LevelFilter>> {
+  return [
+    { value: 'all', label: translate('logs.level.all', undefined, locale) },
+    { value: 'info', label: getLevelLabel('info', locale) },
+    { value: 'warn', label: getLevelLabel('warn', locale) },
+    { value: 'error', label: getLevelLabel('error', locale) },
+  ]
+}
 
 export const SOURCE_OPTIONS: ReadonlyArray<SelectOption<SourceFilter>> = [
   { value: 'all', label: '全部来源' },
@@ -92,6 +111,17 @@ export const SOURCE_OPTIONS: ReadonlyArray<SelectOption<SourceFilter>> = [
   { value: 'rotation', label: SOURCE_LABELS.rotation },
 ]
 
+export function getSourceOptions(locale?: UiLocale): ReadonlyArray<SelectOption<SourceFilter>> {
+  return [
+    { value: 'all', label: translate('logs.source.all', undefined, locale) },
+    { value: 'auth', label: getSourceLabel('auth', locale) },
+    { value: 'policy', label: getSourceLabel('policy', locale) },
+    { value: 'service', label: getSourceLabel('service', locale) },
+    { value: 'update', label: getSourceLabel('update', locale) },
+    { value: 'rotation', label: getSourceLabel('rotation', locale) },
+  ]
+}
+
 export const TIME_RANGE_OPTIONS: ReadonlyArray<SelectOption<TimeRangePreset>> = [
   { value: 'all', label: '全部时间' },
   { value: '1h', label: '近 1 小时' },
@@ -100,6 +130,17 @@ export const TIME_RANGE_OPTIONS: ReadonlyArray<SelectOption<TimeRangePreset>> = 
   { value: '30d', label: '近 30 天' },
   { value: 'custom', label: '自定义' },
 ]
+
+export function getTimeRangeOptions(locale?: UiLocale): ReadonlyArray<SelectOption<TimeRangePreset>> {
+  return [
+    { value: 'all', label: translate('logs.range.all', undefined, locale) },
+    { value: '1h', label: translate('logs.range.1h', undefined, locale) },
+    { value: '24h', label: translate('logs.range.24h', undefined, locale) },
+    { value: '7d', label: translate('logs.range.7d', undefined, locale) },
+    { value: '30d', label: translate('logs.range.30d', undefined, locale) },
+    { value: 'custom', label: translate('logs.range.custom', undefined, locale) },
+  ]
+}
 
 const PRESET_DURATION_MS: Record<Exclude<TimeRangePreset, 'all' | 'custom'>, number> = {
   '1h': 60 * 60 * 1000,
@@ -182,6 +223,7 @@ export function resolveTimeRange(
   customSince: string,
   customUntil: string,
   nowMs = Date.now(),
+  locale?: UiLocale,
 ): TimeRangeResult {
   if (preset === 'all') return { ok: true }
   if (preset !== 'custom') {
@@ -190,14 +232,14 @@ export function resolveTimeRange(
   }
   const sinceMs = parseLocalDateTime(customSince)
   if (sinceMs !== undefined && Number.isNaN(sinceMs)) {
-    return { ok: false, error: '开始时间格式无效' }
+    return { ok: false, error: translate('logs.errInvalidStart', undefined, locale) }
   }
   const untilMs = parseLocalDateTime(customUntil)
   if (untilMs !== undefined && Number.isNaN(untilMs)) {
-    return { ok: false, error: '结束时间格式无效' }
+    return { ok: false, error: translate('logs.errInvalidEnd', undefined, locale) }
   }
   if (sinceMs !== undefined && untilMs !== undefined && sinceMs > untilMs) {
-    return { ok: false, error: '开始时间不能晚于结束时间' }
+    return { ok: false, error: translate('logs.errStartAfterEnd', undefined, locale) }
   }
   return {
     ok: true,
@@ -263,15 +305,18 @@ export function formatLogTime(isoTs: string): string {
 }
 
 /** Map structured event metadata into compact localized chip descriptors. */
-export function formatMetaEntries(meta?: EventLogMeta): MetaDisplayEntry[] {
+export function formatMetaEntries(meta?: EventLogMeta, locale?: UiLocale): MetaDisplayEntry[] {
   if (meta === undefined || typeof meta !== 'object') return []
   const result: MetaDisplayEntry[] = []
   for (const [key, raw] of Object.entries(meta)) {
     if (raw === undefined || raw === null) continue
-    const label = META_KEY_LABELS[key] ?? key
+    const labelKey = META_KEY_LABELS[key] !== undefined && key !== 'ip' && key !== 'tls'
+      ? (`logs.meta.${key}` as Parameters<typeof translate>[0])
+      : undefined
+    const label = labelKey !== undefined ? translate(labelKey, undefined, locale) : (META_KEY_LABELS[key] ?? key)
     let value: string
     if (typeof raw === 'boolean') {
-      value = raw ? '是' : '否'
+      value = translate(raw ? 'logs.meta.boolTrue' : 'logs.meta.boolFalse', undefined, locale)
     } else if (key === 'previousSize' && typeof raw === 'number') {
       value = formatSizeBytes(raw)
     } else {
@@ -283,11 +328,14 @@ export function formatMetaEntries(meta?: EventLogMeta): MetaDisplayEntry[] {
 }
 
 /** Build a short retention summary such as `单文件 2 MiB，保留 2 份备份`. */
-export function formatRetentionHint(retention?: EventLogRetention): string {
+export function formatRetentionHint(retention?: EventLogRetention, locale?: UiLocale): string {
   if (retention === undefined) return ''
   if (!Number.isFinite(retention.maxFileBytes) || retention.maxFileBytes <= 0) return ''
   if (!Number.isFinite(retention.maxBackups) || retention.maxBackups < 0) return ''
-  return `单文件 ${formatRetentionSize(retention.maxFileBytes)}，保留 ${Math.floor(retention.maxBackups)} 份备份`
+  return translate('logs.retentionHint', {
+    size: formatRetentionSize(retention.maxFileBytes),
+    backups: Math.floor(retention.maxBackups),
+  }, locale)
 }
 
 export class LogsRequestError extends Error {
@@ -377,6 +425,7 @@ export class LogsClient {
     const response = await this.fetchImpl(url, {
       credentials: 'same-origin',
       cache: 'no-store',
+      headers: localeFetchHeaders(),
       ...(signal !== undefined ? { signal } : {}),
     })
     if (!response.ok) {
@@ -395,18 +444,18 @@ export class LogsClient {
         ? detail
         : typeof response.status === 'number'
           ? `HTTP ${response.status}`
-          : '请求失败'
+          : translate('update.requestFailed')
       throw new LogsRequestError(message, typeof response.status === 'number' ? response.status : undefined)
     }
     let payload: unknown
     try {
       payload = await response.json()
     } catch {
-      throw new LogsRequestError('响应格式无效', typeof response.status === 'number' ? response.status : undefined)
+      throw new LogsRequestError(translate('update.invalidResponse'), typeof response.status === 'number' ? response.status : undefined)
     }
     const parsed = sanitizeQueryResult(payload)
     if (parsed === undefined) {
-      throw new LogsRequestError('响应格式无效', typeof response.status === 'number' ? response.status : undefined)
+      throw new LogsRequestError(translate('update.invalidResponse'), typeof response.status === 'number' ? response.status : undefined)
     }
     return parsed
   }

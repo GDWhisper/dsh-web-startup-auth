@@ -8,6 +8,7 @@
  */
 import type { DshUpgradeCheckState, DshUpgradeReason, DshUpgradeStatusState } from '../dsh-upgrade.ts';
 import type { DshUpgradeRecord, DshUpgradePhase } from '../dsh-upgrade-journal.ts';
+import { type UiLocale } from './i18n.ts';
 export declare const DSH_UPGRADE_CHECK_PATH = "/api/dsh-upgrade/check";
 export declare const DSH_UPGRADE_STATUS_PATH = "/api/dsh-upgrade/status";
 export declare const DSH_UPGRADE_APPLY_PATH = "/api/dsh-upgrade/apply";
@@ -24,13 +25,13 @@ export declare function parseDshUpgradeStatusState(value: unknown): DshUpgradeSt
  * upgrade the plugin when the registry pre-flight actually confirmed that
  * npm's offered plugin release supports the target DSH version.
  */
-export declare function formatPluginIncompatibleReason(state: DshUpgradeCheckState | undefined): string;
+export declare function formatPluginIncompatibleReason(state: DshUpgradeCheckState | undefined, locale?: UiLocale): string;
 /**
  * Soft advisory for a target whose declared `engines.node` excludes the
  * running Node. Never blocks upgrade; explains official declared range, that
  * npm does not hard-enforce it, and that the worker reuses current Node binary.
  */
-export declare function formatNodeWarning(state: Pick<DshUpgradeCheckState, 'nodeRange' | 'nodeVersion'>): string;
+export declare function formatNodeWarning(state: Pick<DshUpgradeCheckState, 'nodeRange' | 'nodeVersion'>, locale?: UiLocale): string;
 export type DshUpgradeApplyOutcome = {
     kind: 'accepted';
 } | {

@@ -73,7 +73,14 @@ import {
   PAIRING_POLL_INTERVAL_MS,
   PairingRequestStore,
 } from './pairing-store.ts'
-import { describeDevice, secretFingerprint, SessionLedger, type SessionOrigin } from './session-store.ts'
+import { secretFingerprint, SessionLedger, type SessionOrigin } from './session-store.ts'
+import { pickText, resolveRequestLocale } from './i18n.ts'
+import { BROWSER_DEVICE_HINTS, parseDeviceHeaders } from './device-info.ts'
+import {
+  DeviceHubBridge,
+  type ConnectionServiceLike,
+  type DeviceHubLike,
+} from './device-hub-bridge.ts'
 import {
   authStateFile,
   hasCredentials,
@@ -200,7 +207,11 @@ const GLOBAL_FAILURE_WINDOW_MS = 60 * 60_000
  * solver only needs to know they must fetch a new puzzle. The reason is
  * logged instead.
  */
-const CHALLENGE_REJECTED = '拼图没有对上，请再试一次'
+const CHALLENGE_REJECTED_ZH = '拼图没有对上，请再试一次'
+const CHALLENGE_REJECTED_EN = 'The puzzle did not match. Please try again.'
+function reqText(req: IncomingMessage, zh: string, en: string): string {
+  return pickText(resolveRequestLocale(req.headers), zh, en)
+}
 
 /** Per-client login failure tracking (memory only; keyed by socket address). */
 interface LoginFailure {
@@ -537,7 +548,7 @@ function rateLimitedResponse(req: IncomingMessage, res: ServerResponse): void {
   jsonResponse(
     res,
     429,
-    { error: '尝试次数过多，请稍后再试' },
+    { error: reqText(req, '尝试次数过多，请稍后再试', 'Too many attempts. Please try again later.') },
     retryAfter === undefined ? {} : { 'retry-after': String(retryAfter) },
   )
 }
@@ -939,6 +950,8 @@ export function apply(ctx: Context, _config: Config): void {
       deferredAdoptions.clear()
       revokedLoopbackRecords.clear()
       loopbackRevocationCutoff = -1
+      deviceHubBridge.clearPairings()
+      deviceHubBridge.syncAll()
     }
   }
 
@@ -1048,10 +1061,11 @@ export function apply(ctx: Context, _config: Config): void {
     const { sessionId, record } = sessions.create({
       username,
       expiresAt: exp * 1000,
-      ...describeDevice(req.headers['user-agent']),
+      ...parseDeviceHeaders(req.headers),
       ...(origin !== undefined ? { origin } : {}),
       ...(deferred ? { deferred: true } : {}),
     })
+    deviceHubBridge.syncSession(record)
     const payload = JSON.stringify({ u: username, e: exp, s: sessionId })
     const signature = signSession(payload)
     if (signature === undefined) throw new Error('web-auth: session signing secret is unavailable')
@@ -1240,6 +1254,8 @@ export function apply(ctx: Context, _config: Config): void {
           // instead of creating a duplicate one.
           try {
             if (record.deferred === true) sessions.markDelivered(record.id)
+            const delivered = sessions.get(record.id)
+            if (delivered !== undefined) deviceHubBridge.syncSession(delivered)
           } catch (error) {
             // Do not hand out a cookie whose delivered state could not be
             // recorded; the pending binding stays available for a retry.
@@ -1294,11 +1310,13 @@ export function apply(ctx: Context, _config: Config): void {
       sessionSockets.set(sessionId, set)
     }
     set.add(socket)
+    syncHubSessionOnline(sessionId)
     socket.once('close', () => {
       const current = sessionSockets.get(sessionId)
       if (current === undefined) return
       current.delete(socket)
       if (current.size === 0) sessionSockets.delete(sessionId)
+      syncHubSessionOnline(sessionId)
     })
   }
 
@@ -1320,6 +1338,63 @@ export function apply(ctx: Context, _config: Config): void {
   }
 
   const isSessionOnline = (id: string): boolean => (sessionSockets.get(id)?.size ?? 0) > 0
+
+  /** Optional bridge into DSH's official `deviceHub` directory. */
+  const deviceHubBridge = new DeviceHubBridge({
+    isSecure: () => secure,
+    listSessions: () => sessions.list(),
+    isOnline: (id) => isSessionOnline(id),
+    revokeSession: (id) => {
+      const target = sessions.get(id)
+      if (target === undefined || target.origin === 'loopback') return false
+      const removed = sessions.revoke(id)
+      if (!removed) return false
+      forgetAdoptionBinding(id)
+      closeSessionConnections(id)
+      deviceHubBridge.removeSession(id)
+      ctx.logger.info('web-auth: session %s revoked via deviceHub', id.slice(0, 8))
+      eventLog.record({
+        source: 'auth',
+        level: 'info',
+        event: 'device_revoked',
+        message: '已通过官方设备目录退出设备登录',
+      })
+      return true
+    },
+    onWarning: (message, error) => {
+      ctx.logger.warn('web-auth: %s%s', message, error === undefined ? '' : `: ${error instanceof Error ? error.message : String(error)}`)
+    },
+    onLogoutFailed: (failure, cause) => {
+      eventLog.record({
+        source: 'auth',
+        level: 'warn',
+        event: 'device_hub_logout_failed',
+        message: '官方设备目录退登回调失败',
+        meta: { reason: cause instanceof Error ? cause.message : failure.code },
+      })
+    },
+  })
+
+  // Optional injection: never alter `export const inject` or `cordis.patch.yml`.
+  if (typeof (ctx as unknown as { inject?: unknown }).inject === 'function') {
+    ;(ctx as unknown as {
+      inject: (
+        deps: readonly string[],
+        callback: (scope: { deviceHub?: DeviceHubLike; connection?: ConnectionServiceLike; effect?: (cb: () => () => void, label?: string) => void }) => void,
+      ) => void
+    }).inject(['deviceHub', 'connection'], (scope) => {
+      if (scope.deviceHub === undefined || scope.connection === undefined) return
+      const detach = deviceHubBridge.attach(scope.deviceHub, scope.connection)
+      if (typeof scope.effect === 'function') {
+        scope.effect(() => detach, 'web-auth: deviceHub bridge')
+      }
+    })
+  }
+
+  const syncHubSessionOnline = (sessionId: string): void => {
+    const record = sessions.get(sessionId)
+    if (record !== undefined) deviceHubBridge.syncSession(record)
+  }
 
   /**
    * Revoke and close every deferred session bound to the current browser
@@ -1575,7 +1650,10 @@ export function apply(ctx: Context, _config: Config): void {
     kind: 'exact',
     path: '/login',
     handler: (req, res) => {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'accept-ch': BROWSER_DEVICE_HINTS,
+      })
       res.end(LOGIN_PAGE_HTML)
     },
   })), 'web-auth: /login route')
@@ -1659,15 +1737,15 @@ export function apply(ctx: Context, _config: Config): void {
           const username = typeof body.username === 'string' ? normalizeUsername(body.username) : ''
           const password = typeof body.password === 'string' ? body.password : ''
           if (!username || !password) {
-            jsonResponse(res, 400, { error: '请输入用户名和密码' })
+            jsonResponse(res, 400, { error: reqText(req, '请输入用户名和密码', 'Please enter a username and password.') })
             return
           }
           if (password.length < MIN_PASSWORD_LENGTH) {
-            jsonResponse(res, 400, { error: `密码至少 ${MIN_PASSWORD_LENGTH} 个字符` })
+            jsonResponse(res, 400, { error: reqText(req, `密码至少 ${MIN_PASSWORD_LENGTH} 个字符`, `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`) })
             return
           }
           if (hasCredentials()) {
-            jsonResponse(res, 400, { error: '管理员账号已设置，不能重复注册' })
+            jsonResponse(res, 400, { error: reqText(req, '管理员账号已设置，不能重复注册', 'An administrator account is already registered.') })
             return
           }
           registerCredentials(username, password)
@@ -1690,12 +1768,12 @@ export function apply(ctx: Context, _config: Config): void {
           res.end(JSON.stringify({ ok: true }))
         } catch (error) {
           if (isBodyTooLarge(error)) {
-            jsonResponse(res, 413, { error: '请求体过大' })
+            jsonResponse(res, 413, { error: reqText(req, '请求体过大', 'Request body is too large.') })
             return
           }
           if (isAlreadyRegistered(error)) {
             // Raced another concurrent registration that won
-            jsonResponse(res, 409, { error: '管理员账号已设置，不能重复注册' })
+            jsonResponse(res, 409, { error: reqText(req, '管理员账号已设置，不能重复注册', 'An administrator account is already registered.') })
             return
           }
           ctx.logger.warn('web-auth: register failed: %s', error instanceof Error ? error.message : String(error))
@@ -1706,7 +1784,7 @@ export function apply(ctx: Context, _config: Config): void {
             message: '注册管理员账号失败',
             meta: { reason: error instanceof Error ? error.message : String(error) },
           })
-          jsonResponse(res, 500, { error: '服务器内部错误' })
+          jsonResponse(res, 500, { error: reqText(req, '服务器内部错误', 'Internal server error.') })
         }
       },
     },
@@ -1745,7 +1823,7 @@ export function apply(ctx: Context, _config: Config): void {
           const username = typeof body.username === 'string' ? normalizeUsername(body.username) : ''
           const password = typeof body.password === 'string' ? body.password : ''
           if (!username || !password) {
-            jsonResponse(res, 400, { error: '请输入用户名和密码' })
+            jsonResponse(res, 400, { error: reqText(req, '请输入用户名和密码', 'Please enter a username and password.') })
             return
           }
           // The puzzle sits in front of the credential check, and a rejection
@@ -1774,7 +1852,7 @@ export function apply(ctx: Context, _config: Config): void {
               })
               // `challengeExpired` is the page's cue to fetch a new puzzle: the
               // challenge was consumed by this attempt, whatever the reason.
-              jsonResponse(res, 400, { error: CHALLENGE_REJECTED, challengeExpired: true })
+              jsonResponse(res, 400, { error: reqText(req, CHALLENGE_REJECTED_ZH, CHALLENGE_REJECTED_EN), challengeExpired: true })
               return
             }
           }
@@ -1788,7 +1866,7 @@ export function apply(ctx: Context, _config: Config): void {
               message: '登录失败',
               meta: { ip: clientIp(req) ?? 'unknown' },
             })
-            jsonResponse(res, 401, { error: '用户名或密码错误' })
+            jsonResponse(res, 401, { error: reqText(req, '用户名或密码错误', 'Invalid username or password.') })
             return
           }
           recordLoginSuccess(req)
@@ -1808,7 +1886,7 @@ export function apply(ctx: Context, _config: Config): void {
           res.end(JSON.stringify({ ok: true }))
         } catch (error) {
           if (isBodyTooLarge(error)) {
-            jsonResponse(res, 413, { error: '请求体过大' })
+            jsonResponse(res, 413, { error: reqText(req, '请求体过大', 'Request body is too large.') })
             return
           }
           ctx.logger.warn('web-auth: login failed: %s', error instanceof Error ? error.message : String(error))
@@ -1822,7 +1900,7 @@ export function apply(ctx: Context, _config: Config): void {
               reason: error instanceof Error ? error.message : String(error),
             },
           })
-          jsonResponse(res, 500, { error: '服务器内部错误' })
+          jsonResponse(res, 500, { error: reqText(req, '服务器内部错误', 'Internal server error.') })
         }
       },
     },
@@ -1849,7 +1927,7 @@ export function apply(ctx: Context, _config: Config): void {
           const body = await parseBody(req)
           const username = getUsername()
           if (username === undefined) {
-            jsonResponse(res, 409, { error: '尚未设置管理员账号' }, { 'cache-control': 'no-store' })
+            jsonResponse(res, 409, { error: reqText(req, '尚未设置管理员账号', 'No administrator account is registered yet.') }, { 'cache-control': 'no-store' })
             return
           }
           const token = typeof body.token === 'string' ? body.token : ''
@@ -1864,7 +1942,7 @@ export function apply(ctx: Context, _config: Config): void {
               message: '一次性登录邀请兑换失败',
               meta: { ip: clientIp(req) ?? 'unknown', reason: verdict },
             })
-            jsonResponse(res, 401, { error: '登录邀请无效或已过期' }, { 'cache-control': 'no-store' })
+            jsonResponse(res, 401, { error: reqText(req, '登录邀请无效或已过期', 'This login invitation is invalid or expired.') }, { 'cache-control': 'no-store' })
             return
           }
           const cookie = createSessionCookie(req, username)
@@ -1888,7 +1966,7 @@ export function apply(ctx: Context, _config: Config): void {
           res.end(JSON.stringify({ ok: true }))
         } catch (error) {
           if (isBodyTooLarge(error)) {
-            jsonResponse(res, 413, { error: '请求体过大' })
+            jsonResponse(res, 413, { error: reqText(req, '请求体过大', 'Request body is too large.') })
             return
           }
           ctx.logger.warn('web-auth: invitation redemption failed: %s', error instanceof Error ? error.message : String(error))
@@ -1899,7 +1977,7 @@ export function apply(ctx: Context, _config: Config): void {
             message: '一次性登录邀请兑换异常',
             meta: { ip: clientIp(req) ?? 'unknown', reason: error instanceof Error ? error.message : String(error) },
           })
-          jsonResponse(res, 500, { error: '服务器内部错误' })
+          jsonResponse(res, 500, { error: reqText(req, '服务器内部错误', 'Internal server error.') })
         }
       },
     },
@@ -1923,6 +2001,7 @@ export function apply(ctx: Context, _config: Config): void {
           if (identity?.id !== undefined) {
             sessions.revoke(identity.id)
             forgetAdoptionBinding(identity.id)
+            deviceHubBridge.removeSession(identity.id)
             revokedManaged = true
           }
           // A browser whose legacy cookie only upgraded on a WebSocket
@@ -1932,7 +2011,7 @@ export function apply(ctx: Context, _config: Config): void {
         } catch (error) {
           if (revokedManaged && identity?.id !== undefined) closeSessionConnections(identity.id)
           ctx.logger.warn('web-auth: failed to persist session revocation on logout: %s', error instanceof Error ? error.message : String(error))
-          jsonResponse(res, 500, { error: '退出登录失败，请重试' })
+          jsonResponse(res, 500, { error: reqText(req, '退出登录失败，请重试', 'Sign-out failed. Please try again.') })
           return
         }
         if (identity?.id !== undefined) closeSessionConnections(identity.id)
@@ -1965,7 +2044,7 @@ export function apply(ctx: Context, _config: Config): void {
         try {
           pruneLoginFailures()
           if (!isAuthorized(req)) {
-            jsonResponse(res, 401, { error: '未登录或会话已过期' })
+            jsonResponse(res, 401, { error: reqText(req, '未登录或会话已过期', 'Not signed in or session expired.') })
             return
           }
           if (isLockedOut(req)) {
@@ -1976,11 +2055,11 @@ export function apply(ctx: Context, _config: Config): void {
           const oldPassword = typeof body.oldPassword === 'string' ? body.oldPassword : ''
           const newPassword = typeof body.newPassword === 'string' ? body.newPassword : ''
           if (!oldPassword || !newPassword) {
-            jsonResponse(res, 400, { error: '请输入旧密码和新密码' })
+            jsonResponse(res, 400, { error: reqText(req, '请输入旧密码和新密码', 'Please enter both current and new passwords.') })
             return
           }
           if (newPassword.length < MIN_PASSWORD_LENGTH) {
-            jsonResponse(res, 400, { error: `密码至少 ${MIN_PASSWORD_LENGTH} 个字符` })
+            jsonResponse(res, 400, { error: reqText(req, `密码至少 ${MIN_PASSWORD_LENGTH} 个字符`, `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`) })
             return
           }
           // Capture the identity BEFORE changePassword: it rotates the signing
@@ -1989,7 +2068,7 @@ export function apply(ctx: Context, _config: Config): void {
             ? getUsername()
             : validateSessionCookie(req)
           if (username === undefined) {
-            jsonResponse(res, 401, { error: '未登录或会话已过期' })
+            jsonResponse(res, 401, { error: reqText(req, '未登录或会话已过期', 'Not signed in or session expired.') })
             return
           }
           if (!changePassword(oldPassword, newPassword)) {
@@ -2002,7 +2081,7 @@ export function apply(ctx: Context, _config: Config): void {
               message: '修改密码失败',
               meta: { ip: clientIp(req) ?? 'unknown' },
             })
-            jsonResponse(res, 401, { error: '旧密码错误' })
+            jsonResponse(res, 401, { error: reqText(req, '旧密码错误', 'Current password is incorrect.') })
             return
           }
           recordLoginSuccess(req)
@@ -2027,7 +2106,7 @@ export function apply(ctx: Context, _config: Config): void {
           res.end(JSON.stringify({ ok: true }))
         } catch (error) {
           if (isBodyTooLarge(error)) {
-            jsonResponse(res, 413, { error: '请求体过大' })
+            jsonResponse(res, 413, { error: reqText(req, '请求体过大', 'Request body is too large.') })
             return
           }
           ctx.logger.warn('web-auth: change-password failed: %s', error instanceof Error ? error.message : String(error))
@@ -2041,7 +2120,7 @@ export function apply(ctx: Context, _config: Config): void {
               reason: error instanceof Error ? error.message : String(error),
             },
           })
-          jsonResponse(res, 500, { error: '服务器内部错误' })
+          jsonResponse(res, 500, { error: reqText(req, '服务器内部错误', 'Internal server error.') })
         }
       },
     },
@@ -2060,7 +2139,7 @@ export function apply(ctx: Context, _config: Config): void {
         try {
           pruneLoginFailures()
           if (!isAuthorized(req)) {
-            jsonResponse(res, 401, { error: '未登录或会话已过期' })
+            jsonResponse(res, 401, { error: reqText(req, '未登录或会话已过期', 'Not signed in or session expired.') })
             return
           }
           if (isLockedOut(req)) {
@@ -2071,7 +2150,7 @@ export function apply(ctx: Context, _config: Config): void {
           const newUsername = typeof body.newUsername === 'string' ? normalizeUsername(body.newUsername) : ''
           const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : ''
           if (!newUsername || !currentPassword) {
-            jsonResponse(res, 400, { error: '请输入新用户名和当前密码' })
+            jsonResponse(res, 400, { error: reqText(req, '请输入新用户名和当前密码', 'Please enter the new username and current password.') })
             return
           }
           // Capture the identity BEFORE changeUsername: it rotates the signing
@@ -2080,7 +2159,7 @@ export function apply(ctx: Context, _config: Config): void {
             ? getUsername()
             : validateSessionCookie(req)
           if (username === undefined) {
-            jsonResponse(res, 401, { error: '未登录或会话已过期' })
+            jsonResponse(res, 401, { error: reqText(req, '未登录或会话已过期', 'Not signed in or session expired.') })
             return
           }
           if (newUsername === username) {
@@ -2099,7 +2178,7 @@ export function apply(ctx: Context, _config: Config): void {
               message: '修改用户名失败',
               meta: { ip: clientIp(req) ?? 'unknown' },
             })
-            jsonResponse(res, 401, { error: '当前密码错误' })
+            jsonResponse(res, 401, { error: reqText(req, '当前密码错误', 'Current password is incorrect.') })
             return
           }
           recordLoginSuccess(req)
@@ -2128,7 +2207,7 @@ export function apply(ctx: Context, _config: Config): void {
           res.end(JSON.stringify({ ok: true, username: newUsername }))
         } catch (error) {
           if (isBodyTooLarge(error)) {
-            jsonResponse(res, 413, { error: '请求体过大' })
+            jsonResponse(res, 413, { error: reqText(req, '请求体过大', 'Request body is too large.') })
             return
           }
           ctx.logger.warn('web-auth: change-username failed: %s', error instanceof Error ? error.message : String(error))
@@ -2142,7 +2221,7 @@ export function apply(ctx: Context, _config: Config): void {
               reason: error instanceof Error ? error.message : String(error),
             },
           })
-          jsonResponse(res, 500, { error: '服务器内部错误' })
+          jsonResponse(res, 500, { error: reqText(req, '服务器内部错误', 'Internal server error.') })
         }
       },
     },
@@ -2156,7 +2235,7 @@ export function apply(ctx: Context, _config: Config): void {
         // switch itself is still off.
         try {
           if (!isAuthorized(req)) {
-            jsonResponse(res, 401, { error: '未登录或会话已过期' })
+            jsonResponse(res, 401, { error: reqText(req, '未登录或会话已过期', 'Not signed in or session expired.') })
             return
           }
           if (req.method === 'GET') {
@@ -2171,7 +2250,7 @@ export function apply(ctx: Context, _config: Config): void {
           const body = await parseBody(req)
           const requireLoopbackLogin = body.requireLoopbackLogin
           if (typeof requireLoopbackLogin !== 'boolean') {
-            jsonResponse(res, 400, { error: 'requireLoopbackLogin 必须为布尔值' })
+            jsonResponse(res, 400, { error: reqText(req, 'requireLoopbackLogin 必须为布尔值', 'requireLoopbackLogin must be a boolean.') })
             return
           }
           try {
@@ -2191,7 +2270,7 @@ export function apply(ctx: Context, _config: Config): void {
                 reason: error instanceof Error ? error.message : String(error),
               },
             })
-            jsonResponse(res, 400, { error: '请先注册管理员账号，再开启强制登录' })
+            jsonResponse(res, 400, { error: reqText(req, '请先注册管理员账号，再开启强制登录', 'Register an administrator account before requiring loopback sign-in.') })
             return
           }
           if (requireLoopbackLogin) {
@@ -2222,11 +2301,11 @@ export function apply(ctx: Context, _config: Config): void {
           jsonResponse(res, 200, { ok: true, requireLoopbackLogin })
         } catch (error) {
           if (isBodyTooLarge(error)) {
-            jsonResponse(res, 413, { error: '请求体过大' })
+            jsonResponse(res, 413, { error: reqText(req, '请求体过大', 'Request body is too large.') })
             return
           }
           ctx.logger.warn('web-auth: policy endpoint failed: %s', error instanceof Error ? error.message : String(error))
-          jsonResponse(res, 500, { error: '服务器内部错误' })
+          jsonResponse(res, 500, { error: reqText(req, '服务器内部错误', 'Internal server error.') })
         }
       },
     },
@@ -2241,7 +2320,7 @@ export function apply(ctx: Context, _config: Config): void {
         // sessions keep the lifetime baked into their payload at sign time.
         try {
           if (!isAuthorized(req)) {
-            jsonResponse(res, 401, { error: '未登录或会话已过期' })
+            jsonResponse(res, 401, { error: reqText(req, '未登录或会话已过期', 'Not signed in or session expired.') })
             return
           }
           if (req.method === 'GET') {
@@ -2256,7 +2335,7 @@ export function apply(ctx: Context, _config: Config): void {
           const body = await parseBody(req)
           const days = body.days
           if (!isValidSessionMaxAgeDays(days)) {
-            jsonResponse(res, 400, { error: `days 必须是 ${SESSION_MAX_AGE_CHOICES.join('/')} 之一` })
+            jsonResponse(res, 400, { error: reqText(req, `days 必须是 ${SESSION_MAX_AGE_CHOICES.join('/')} 之一`, `days must be one of ${SESSION_MAX_AGE_CHOICES.join('/')}.`) })
             return
           }
           try {
@@ -2276,7 +2355,7 @@ export function apply(ctx: Context, _config: Config): void {
                 reason: error instanceof Error ? error.message : String(error),
               },
             })
-            jsonResponse(res, 400, { error: '请先注册管理员账号，再调整会话有效期' })
+            jsonResponse(res, 400, { error: reqText(req, '请先注册管理员账号，再调整会话有效期', 'Register an administrator account before changing session lifetime.') })
             return
           }
           ctx.logger.info('web-auth: session lifetime set to %s days (from %s)', days, clientIp(req) ?? 'unknown')
@@ -2290,11 +2369,11 @@ export function apply(ctx: Context, _config: Config): void {
           jsonResponse(res, 200, { ok: true, days })
         } catch (error) {
           if (isBodyTooLarge(error)) {
-            jsonResponse(res, 413, { error: '请求体过大' })
+            jsonResponse(res, 413, { error: reqText(req, '请求体过大', 'Request body is too large.') })
             return
           }
           ctx.logger.warn('web-auth: session-max-age endpoint failed: %s', error instanceof Error ? error.message : String(error))
-          jsonResponse(res, 500, { error: '服务器内部错误' })
+          jsonResponse(res, 500, { error: reqText(req, '服务器内部错误', 'Internal server error.') })
         }
       },
     },
@@ -2335,7 +2414,7 @@ export function apply(ctx: Context, _config: Config): void {
         // while the loopback switch itself is still off.
         try {
           if (!isAuthorized(req)) {
-            jsonResponse(res, 401, { error: '未登录或会话已过期' })
+            jsonResponse(res, 401, { error: reqText(req, '未登录或会话已过期', 'Not signed in or session expired.') })
             return
           }
           if (req.method === 'GET') {
@@ -2350,7 +2429,7 @@ export function apply(ctx: Context, _config: Config): void {
           const body = await parseBody(req)
           const slideVerification = body.slideVerification
           if (typeof slideVerification !== 'boolean') {
-            jsonResponse(res, 400, { error: 'slideVerification 必须为布尔值' })
+            jsonResponse(res, 400, { error: reqText(req, 'slideVerification 必须为布尔值', 'slideVerification must be a boolean.') })
             return
           }
           try {
@@ -2372,7 +2451,7 @@ export function apply(ctx: Context, _config: Config): void {
                 reason: error instanceof Error ? error.message : String(error),
               },
             })
-            jsonResponse(res, 400, { error: '请先注册管理员账号，再开启拼图验证' })
+            jsonResponse(res, 400, { error: reqText(req, '请先注册管理员账号，再开启拼图验证', 'Register an administrator account before enabling puzzle verification.') })
             return
           }
           ctx.logger.info('web-auth: slideVerification set to %s (from %s)', slideVerification, clientIp(req) ?? 'unknown')
@@ -2386,11 +2465,11 @@ export function apply(ctx: Context, _config: Config): void {
           jsonResponse(res, 200, { ok: true, slideVerification: getSlideVerification() })
         } catch (error) {
           if (isBodyTooLarge(error)) {
-            jsonResponse(res, 413, { error: '请求体过大' })
+            jsonResponse(res, 413, { error: reqText(req, '请求体过大', 'Request body is too large.') })
             return
           }
           ctx.logger.warn('web-auth: challenge-policy endpoint failed: %s', error instanceof Error ? error.message : String(error))
-          jsonResponse(res, 500, { error: '服务器内部错误' })
+          jsonResponse(res, 500, { error: reqText(req, '服务器内部错误', 'Internal server error.') })
         }
       },
     },
@@ -2411,7 +2490,7 @@ export function apply(ctx: Context, _config: Config): void {
           // before a new one can be created.
           syncSessionSecret()
           if (getUsername() === undefined) {
-            pairingResponse(res, 409, { status: 'unregistered', error: '尚未设置管理员账号' })
+            pairingResponse(res, 409, { status: 'unregistered', error: reqText(req, '尚未设置管理员账号', 'No administrator account is registered yet.') })
             return
           }
           const ticket = pairing.create(credential, {
@@ -2422,6 +2501,7 @@ export function apply(ctx: Context, _config: Config): void {
             pairingResponse(res, 429, { status: 'busy' }, { 'retry-after': '1' })
             return
           }
+          deviceHubBridge.publishPairing(credential.id, parseDeviceHeaders(req.headers), secure)
           pairingResponse(res, 200, { ...ticket })
         } catch (error) {
           pairingRouteFailure(req, res, '创建配对申请失败', error)
@@ -2455,6 +2535,7 @@ export function apply(ctx: Context, _config: Config): void {
             return cookies
           })
           if (result.status === 'completed') {
+            deviceHubBridge.withdrawPairing(credential.id)
             if (issuedTo !== undefined) {
               recordLoginSuccess(req)
               ctx.logger.info('web-auth: pairing login approved (%s, from %s)', issuedTo, clientIp(req) ?? 'unknown')
@@ -2490,6 +2571,9 @@ export function apply(ctx: Context, _config: Config): void {
             pairingResponse(res, 503, { status: result.status })
             return
           }
+          if (result.status === 'denied' || result.status === 'cancelled' || result.status === 'expired') {
+            deviceHubBridge.withdrawPairing(credential.id)
+          }
           pairingResponse(res, 200, { status: result.status })
         } catch (error) {
           pairingRouteFailure(req, res, '查询配对申请状态失败', error)
@@ -2512,6 +2596,7 @@ export function apply(ctx: Context, _config: Config): void {
           syncSessionSecret()
           const result = await pairing.poll(credential.id, credential.secret, authority, true, async () => undefined)
           if (result.status === 'completed') {
+            deviceHubBridge.withdrawPairing(credential.id)
             res.writeHead(200, {
               'content-type': 'application/json',
               'cache-control': 'no-store',
@@ -2519,6 +2604,9 @@ export function apply(ctx: Context, _config: Config): void {
             })
             res.end(JSON.stringify({ status: 'completed' }))
             return
+          }
+          if (result.status === 'cancelled' || result.status === 'denied' || result.status === 'expired') {
+            deviceHubBridge.withdrawPairing(credential.id)
           }
           pairingResponse(res, 200, { status: result.status })
         } catch (error) {
@@ -2536,6 +2624,10 @@ export function apply(ctx: Context, _config: Config): void {
   // When the SPA boots without a valid session, send it to the login page.
   // Static assets still load without auth; the SPA shell redirects early.
   webServer.tapIndex((html) => {
+    const acceptChMeta = `<meta http-equiv="Accept-CH" content="${BROWSER_DEVICE_HINTS}">`
+    if (html.includes('</head>') && !html.includes('http-equiv="Accept-CH"')) {
+      html = html.replace('</head>', `${acceptChMeta}</head>`)
+    }
     const script = `<script>
 ;(function () {
   // Remote (LAN) browsers must look loopback to ui-settings or its settings
@@ -3121,9 +3213,9 @@ export function apply(ctx: Context, _config: Config): void {
   // and declare the required policy explicitly: callers therefore pass both
   // our session wrapper and upstream admission. They return device labels and
   // grant session revocation, so they must never be anonymous.
-  const reportRemoteAccessError = (res: ServerResponse, action: string, error: unknown): void => {
+  const reportRemoteAccessError = (req: IncomingMessage, res: ServerResponse, action: string, error: unknown): void => {
     if (isBodyTooLarge(error)) {
-      jsonResponse(res, 413, { error: '请求体过大' })
+      jsonResponse(res, 413, { error: reqText(req, '请求体过大', 'Request body is too large.') })
       return
     }
     ctx.logger.warn('web-auth: %s failed: %s', action, error instanceof Error ? error.message : String(error))
@@ -3134,7 +3226,7 @@ export function apply(ctx: Context, _config: Config): void {
       message: action,
       meta: { reason: error instanceof Error ? error.message : String(error) },
     })
-    jsonResponse(res, 500, { error: '服务器内部错误' })
+    jsonResponse(res, 500, { error: reqText(req, '服务器内部错误', 'Internal server error.') })
   }
 
   ctx.effect(() => {
@@ -3157,14 +3249,27 @@ export function apply(ctx: Context, _config: Config): void {
             // adopt cookie-less loopback callers; scripts stay unmanaged.
             const adoption = adoptManagedSession(req, 'fetch')
             const current = readSessionIdentity(req)
+            if (current?.id !== undefined) {
+              if (sessions.updateDevice(current.id, parseDeviceHeaders(req.headers))) {
+                const updated = sessions.get(current.id)
+                if (updated !== undefined) deviceHubBridge.syncSession(updated)
+              }
+            }
             const records = sessions.list()
+            deviceHubBridge.syncAll()
+            deviceHubBridge.syncPending(pairing.liveIds())
             const devices = [
               ...records.filter(record => record.id === current?.id),
               ...records.filter(record => record.id !== current?.id),
             ].map(record => ({
               id: record.id,
               ...(record.browser !== undefined ? { browser: record.browser } : {}),
+              ...(record.browserVersion !== undefined ? { browserVersion: record.browserVersion } : {}),
               ...(record.platform !== undefined ? { platform: record.platform } : {}),
+              ...(record.platformVersion !== undefined ? { platformVersion: record.platformVersion } : {}),
+              ...(record.model !== undefined ? { model: record.model } : {}),
+              ...(record.kind !== undefined ? { kind: record.kind } : {}),
+              ...(record.deviceId !== undefined ? { deviceId: record.deviceId } : {}),
               ...(record.origin !== undefined ? { origin: record.origin } : {}),
               current: record.id === current?.id,
               online: isSessionOnline(record.id),
@@ -3183,7 +3288,7 @@ export function apply(ctx: Context, _config: Config): void {
               ...(adoption !== undefined ? { 'set-cookie': adoption } : {}),
             })
           } catch (error) {
-            reportRemoteAccessError(res, '读取远程访问状态失败', error)
+            reportRemoteAccessError(req, res, '读取远程访问状态失败', error)
           }
         },
       }),
@@ -3196,7 +3301,7 @@ export function apply(ctx: Context, _config: Config): void {
           try {
             await parseBody(req)
             if (getUsername() === undefined) {
-              jsonResponse(res, 409, { error: '尚未设置管理员账号' })
+              jsonResponse(res, 409, { error: reqText(req, '尚未设置管理员账号', 'No administrator account is registered yet.') })
               return
             }
             const invite = invites.create(LOGIN_INVITE_TTL_MS)
@@ -3214,7 +3319,7 @@ export function apply(ctx: Context, _config: Config): void {
               ttlMs: invite.ttlMs,
             }, { 'cache-control': 'no-store' })
           } catch (error) {
-            reportRemoteAccessError(res, '生成一次性登录邀请失败', error)
+            reportRemoteAccessError(req, res, '生成一次性登录邀请失败', error)
           }
         },
       }),
@@ -3236,7 +3341,7 @@ export function apply(ctx: Context, _config: Config): void {
             })
             jsonResponse(res, 200, { ok: true }, { 'cache-control': 'no-store' })
           } catch (error) {
-            reportRemoteAccessError(res, '取消一次性登录邀请失败', error)
+            reportRemoteAccessError(req, res, '取消一次性登录邀请失败', error)
           }
         },
       }),
@@ -3250,16 +3355,16 @@ export function apply(ctx: Context, _config: Config): void {
             const body = await parseBody(req)
             const id = typeof body.id === 'string' ? body.id.trim() : ''
             if (id === '' || id.length > 256) {
-              jsonResponse(res, 400, { error: '缺少有效的设备标识' })
+              jsonResponse(res, 400, { error: reqText(req, '缺少有效的设备标识', 'Missing a valid device identifier.') })
               return
             }
             if (readSessionIdentity(req)?.id === id) {
-              jsonResponse(res, 409, { error: '不能在设备管理中退出当前会话，请使用退出登录' })
+              jsonResponse(res, 409, { error: reqText(req, '不能在设备管理中退出当前会话，请使用退出登录', 'Cannot sign out the current device here; use Sign out instead.') })
               return
             }
             const target = sessions.get(id)
             if (target?.origin === 'loopback') {
-              jsonResponse(res, 409, { error: '本机免登录设备不能在此退出；如需强制本机登录，请开启「本机登录校验」' })
+              jsonResponse(res, 409, { error: reqText(req, '本机免登录设备不能在此退出；如需强制本机登录，请开启「本机登录校验」', 'Loopback-bypass devices cannot be signed out here; enable Require loopback sign-in first.') })
               return
             }
             let removed: boolean
@@ -3267,14 +3372,15 @@ export function apply(ctx: Context, _config: Config): void {
               removed = sessions.revoke(id)
             } catch (error) {
               closeSessionConnections(id)
-              reportRemoteAccessError(res, '撤销设备会话失败', error)
+              reportRemoteAccessError(req, res, '撤销设备会话失败', error)
               return
             }
             if (!removed) {
-              jsonResponse(res, 404, { error: '设备会话不存在或已退出' })
+              jsonResponse(res, 404, { error: reqText(req, '设备会话不存在或已退出', 'Device session not found or already signed out.') })
               return
             }
             forgetAdoptionBinding(id)
+            deviceHubBridge.removeSession(id)
             closeSessionConnections(id)
             ctx.logger.info('web-auth: another device session revoked (from %s)', clientIp(req) ?? 'unknown')
             eventLog.record({
@@ -3286,7 +3392,7 @@ export function apply(ctx: Context, _config: Config): void {
             })
             jsonResponse(res, 200, { ok: true }, { 'cache-control': 'no-store' })
           } catch (error) {
-            reportRemoteAccessError(res, '退出其他设备失败', error)
+            reportRemoteAccessError(req, res, '退出其他设备失败', error)
           }
         },
       }),
@@ -3305,8 +3411,9 @@ export function apply(ctx: Context, _config: Config): void {
               requests: pairing.list(),
               pollIntervalMs: PAIRING_POLL_INTERVAL_MS,
             }, { 'cache-control': 'no-store' })
+            deviceHubBridge.syncPending(pairing.liveIds())
           } catch (error) {
-            reportRemoteAccessError(res, '读取配对申请失败', error)
+            reportRemoteAccessError(req, res, '读取配对申请失败', error)
           }
         },
       }),
@@ -3321,10 +3428,13 @@ export function apply(ctx: Context, _config: Config): void {
             const id = typeof body.id === 'string' ? body.id : ''
             const decision = body.decision === 'allow' || body.decision === 'deny' ? body.decision : undefined
             if (!PAIRING_ID_PATTERN.test(id) || decision === undefined) {
-              jsonResponse(res, 400, { error: '缺少有效的配对申请或决定' })
+              jsonResponse(res, 400, { error: reqText(req, '缺少有效的配对申请或决定', 'Missing a valid pairing request or decision.') })
               return
             }
             const result = pairing.decide(id, decision)
+            if (result === 'unavailable' || result === 'denied') {
+              deviceHubBridge.withdrawPairing(id)
+            }
             if (result !== 'unavailable') {
               ctx.logger.info(
                 'web-auth: pairing request %s by %s',
@@ -3341,7 +3451,7 @@ export function apply(ctx: Context, _config: Config): void {
             }
             jsonResponse(res, 200, { result }, { 'cache-control': 'no-store' })
           } catch (error) {
-            reportRemoteAccessError(res, '处理配对申请失败', error)
+            reportRemoteAccessError(req, res, '处理配对申请失败', error)
           }
         },
       }),

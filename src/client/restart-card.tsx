@@ -10,6 +10,7 @@
 
 import type { CSSProperties, ReactElement } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { getUiLocale, localeFetchHeaders, t as translate, useT, useUiLocale, type UiLocale } from './i18n.ts'
 
 /** Restart execution mode reported by `/api/remote/restart/status`. */
 export type RestartMode = 'self-respawn' | 'exit'
@@ -49,16 +50,12 @@ const POLL_REQUEST_TIMEOUT_MS = 2500
 /** Overall recovery window before giving up and unlocking the UI. */
 const POLL_TIMEOUT_MS = 45_000
 
-const REQUESTING_TEXT = '正在发送重启请求…'
-const WAITING_TEXT = '正在重启 dsh web，等待服务恢复…'
-const TIMEOUT_TEXT = '重启后 45 秒内未检测到服务恢复，请检查运行终端或服务管理器。'
-const STOPPING_TEXT = '正在发送停止请求…'
-const STOPPED_TEXT = 'dsh web 已停止，如需再次使用请从终端或服务管理器重新启动。'
-
-const UNSUPPORTED_REASON_TEXT: Record<RestartUnsupportedReason, string> = {
-  missing_app_exit: '当前宿主不支持退出重启。',
-  random_port: '当前使用随机端口（--port 0），不支持原地重启。',
-  invalid_exit_code: '环境变量 DSH_WEB_RESTART_EXIT_CODE 无效（需为 0-255 整数）。',
+function unsupportedReasonText(reason: RestartUnsupportedReason, locale: UiLocale): string {
+  switch (reason) {
+    case 'missing_app_exit': return translate('restart.reason.missingAppExit', undefined, locale)
+    case 'random_port': return translate('restart.reason.randomPort', undefined, locale)
+    case 'invalid_exit_code': return translate('restart.reason.invalidExitCode', undefined, locale)
+  }
 }
 
 function isUnsupportedReason(value: unknown): value is RestartUnsupportedReason {
@@ -141,28 +138,28 @@ export async function readRestartStatus(): Promise<RestartStatusRead> {
   }
 }
 
-function describeUnsupported(reason: RestartUnsupportedReason | undefined): string {
-  if (reason !== undefined && reason in UNSUPPORTED_REASON_TEXT) {
-    return UNSUPPORTED_REASON_TEXT[reason]
+function describeUnsupported(reason: RestartUnsupportedReason | undefined, locale: UiLocale): string {
+  if (reason !== undefined) {
+    return unsupportedReasonText(reason, locale)
   }
-  return '当前运行环境不支持重启。'
+  return translate('restart.unsupported', undefined, locale)
 }
 
-function describeStopUnsupported(reason: RestartUnsupportedReason | undefined): string {
+function describeStopUnsupported(reason: RestartUnsupportedReason | undefined, locale: UiLocale): string {
   if (reason === 'missing_app_exit') {
-    return '当前宿主不支持停止服务。'
+    return translate('restart.stopUnsupportedHost', undefined, locale)
   }
-  return '当前运行环境不支持停止服务。'
+  return translate('restart.stopUnsupported', undefined, locale)
 }
 
-function describeMode(status: RestartStatusBody): string {
+function describeMode(status: RestartStatusBody, locale: UiLocale): string {
   if (status.mode === 'self-respawn') {
-    return '自重启模式：退出后自动在后台重新启动（日志写入 web-server.log，可用 dsh web status / stop 管理）。'
+    return translate('restart.modeSelfRespawn', undefined, locale)
   }
   if (typeof status.exitCode === 'number') {
-    return `托管模式：以退出码 ${status.exitCode} 退出，等待外部管理器拉起。`
+    return translate('restart.modeExitWithCode', { code: status.exitCode }, locale)
   }
-  return '托管模式：退出后等待外部管理器拉起。'
+  return translate('restart.modeExit', undefined, locale)
 }
 
 function readErrorPayload(raw: unknown): { error?: string; reason?: RestartUnsupportedReason; bootId?: string } {
@@ -239,6 +236,8 @@ export function RestartCard({
   onBusyChange,
   attention = false,
 }: RestartCardProps): ReactElement {
+  const locale = useUiLocale()
+  const t = useT()
   const [prefetch] = useState(takePrefetch)
   const initialBody = prefetch.settled !== undefined && 'body' in prefetch.settled
     ? prefetch.settled.body
@@ -315,7 +314,7 @@ export function RestartCard({
       cleanupPolling()
       setPolling(false)
       onBusyChange(false)
-      setNotice({ kind: 'error', text: TIMEOUT_TEXT })
+      setNotice({ kind: 'error', text: translate('restart.timeout', undefined, getUiLocale()) })
     }
 
     const scheduleNext = (delayMs: number) => {
@@ -466,7 +465,7 @@ export function RestartCard({
       const res = await fetch('/api/remote/restart', {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
+        headers: localeFetchHeaders({ 'content-type': 'application/json' }),
         body: '{}',
       })
       if (!mountedRef.current) return
@@ -496,7 +495,7 @@ export function RestartCard({
         }
         setRequesting(false)
         onBusyChange(false)
-        setNotice({ kind: 'error', text: '服务已在重启中，请稍候。' })
+        setNotice({ kind: 'error', text: translate('restart.errAlready', undefined, getUiLocale()) })
         setStatusNonce((value) => value + 1)
         return
       }
@@ -505,32 +504,32 @@ export function RestartCard({
       onBusyChange(false)
 
       if (res.status === 401) {
-        setNotice({ kind: 'error', text: '未登录或登录已失效，请重新登录后再试。' })
+        setNotice({ kind: 'error', text: translate('restart.errAuth', undefined, getUiLocale()) })
         return
       }
       if (res.status === 403) {
-        setNotice({ kind: 'error', text: '请求未通过同源校验，请刷新页面后重试。' })
+        setNotice({ kind: 'error', text: translate('restart.errOrigin', undefined, getUiLocale()) })
         return
       }
       if (res.status === 415) {
-        setNotice({ kind: 'error', text: '请求格式不受支持，请刷新页面后重试。' })
+        setNotice({ kind: 'error', text: translate('restart.errFormat', undefined, getUiLocale()) })
         return
       }
       if (res.status === 503) {
-        setNotice({ kind: 'error', text: describeUnsupported(payload.reason) })
+        setNotice({ kind: 'error', text: describeUnsupported(payload.reason, getUiLocale()) })
         setStatusNonce((value) => value + 1)
         return
       }
       if (res.status === 500 && payload.error === 'restart_spawn_failed') {
-        setNotice({ kind: 'error', text: '启动新进程失败，请检查运行终端或服务日志。' })
+        setNotice({ kind: 'error', text: translate('restart.errSpawn', undefined, getUiLocale()) })
         return
       }
-      setNotice({ kind: 'error', text: '重启失败，请检查运行终端或服务日志后重试。' })
+      setNotice({ kind: 'error', text: translate('restart.errRestartFailed', undefined, getUiLocale()) })
     } catch {
       if (!mountedRef.current) return
       setRequesting(false)
       onBusyChange(false)
-      setNotice({ kind: 'error', text: '重启请求失败，请检查网络连接或服务状态后重试。' })
+      setNotice({ kind: 'error', text: translate('restart.errRestartNetwork', undefined, getUiLocale()) })
     }
   }, [enterStopped, onBusyChange, requesting, startPolling, status?.bootId, stopped, stopping])
 
@@ -545,7 +544,7 @@ export function RestartCard({
       const res = await fetch('/api/remote/stop', {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
+        headers: localeFetchHeaders({ 'content-type': 'application/json' }),
         body: '{}',
       })
       if (!mountedRef.current) return
@@ -571,7 +570,7 @@ export function RestartCard({
         }
         setStopping(false)
         onBusyChange(false)
-        setNotice({ kind: 'error', text: '服务已在重启中，请稍候。' })
+        setNotice({ kind: 'error', text: translate('restart.errAlready', undefined, locale) })
         setStatusNonce((value) => value + 1)
         return
       }
@@ -580,28 +579,28 @@ export function RestartCard({
       onBusyChange(false)
 
       if (res.status === 401) {
-        setNotice({ kind: 'error', text: '未登录或登录已失效，请重新登录后再试。' })
+        setNotice({ kind: 'error', text: translate('restart.errAuth', undefined, locale) })
         return
       }
       if (res.status === 403) {
-        setNotice({ kind: 'error', text: '请求未通过同源校验，请刷新页面后重试。' })
+        setNotice({ kind: 'error', text: translate('restart.errOrigin', undefined, locale) })
         return
       }
       if (res.status === 415) {
-        setNotice({ kind: 'error', text: '请求格式不受支持，请刷新页面后重试。' })
+        setNotice({ kind: 'error', text: translate('restart.errFormat', undefined, locale) })
         return
       }
       if (res.status === 503) {
-        setNotice({ kind: 'error', text: describeStopUnsupported(payload.reason) })
+        setNotice({ kind: 'error', text: describeStopUnsupported(payload.reason, getUiLocale()) })
         setStatusNonce((value) => value + 1)
         return
       }
-      setNotice({ kind: 'error', text: '停止失败，请检查运行终端或服务日志后重试。' })
+      setNotice({ kind: 'error', text: translate('restart.errStopFailed', undefined, getUiLocale()) })
     } catch {
       if (!mountedRef.current) return
       setStopping(false)
       onBusyChange(false)
-      setNotice({ kind: 'error', text: '停止请求失败，请检查网络连接或服务状态后重试。' })
+      setNotice({ kind: 'error', text: translate('restart.errStopNetwork', undefined, getUiLocale()) })
     }
   }, [enterStopped, onBusyChange, requesting, startPolling, status?.bootId, stopped, stopping])
 
@@ -614,13 +613,13 @@ export function RestartCard({
   return (
     <section className="dsh-wsa-group">
       <div className="dsh-wsa-group-head">
-        <h2 className="dsh-wsa-group-title">服务控制</h2>
+        <h2 className="dsh-wsa-group-title">{t('restart.title')}</h2>
       </div>
 
       {attention && (
         <div className="dsh-wsa-notice dsh-wsa-notice--warning" role="status">
           <StatusIcon kind="warning" />
-          <span>插件已更新，请点击「重启 dsh web」使新版本生效。</span>
+          <span>{t('restart.bannerUpdated')}</span>
         </div>
       )}
 
@@ -628,8 +627,8 @@ export function RestartCard({
         {statusFailed ? (
           <div className="dsh-wsa-row">
             <div className="dsh-wsa-row-body">
-              <div className="dsh-wsa-row-label">运行状态</div>
-              <p className="dsh-wsa-row-desc">无法读取服务状态，请重试。</p>
+              <div className="dsh-wsa-row-label">{t('restart.statusLabel')}</div>
+              <p className="dsh-wsa-row-desc">{t('restart.statusLoadFailed')}</p>
             </div>
             <div className="dsh-wsa-row-control">
               <button
@@ -638,32 +637,32 @@ export function RestartCard({
                 disabled={locked || statusLoading}
                 className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
               >
-                重试
+                {t('common.retry')}
               </button>
             </div>
           </div>
         ) : status === undefined ? (
           <div className="dsh-wsa-row">
             <div className="dsh-wsa-row-body">
-              <div className="dsh-wsa-row-label">运行状态</div>
-              <p className="dsh-wsa-row-desc">正在读取服务状态…</p>
+              <div className="dsh-wsa-row-label">{t('restart.statusLabel')}</div>
+              <p className="dsh-wsa-row-desc">{t('restart.statusLoading')}</p>
             </div>
           </div>
         ) : (
           <>
             <div className="dsh-wsa-row">
               <div className="dsh-wsa-row-body">
-                <div className="dsh-wsa-row-label">运行模式</div>
+                <div className="dsh-wsa-row-label">{t('restart.modeLabel')}</div>
                 <p className="dsh-wsa-row-desc">
-                  {status.supported ? describeMode(status) : describeUnsupported(status.reason)}
+                  {status.supported ? describeMode(status, locale) : describeUnsupported(status.reason, locale)}
                 </p>
               </div>
             </div>
 
             <div className="dsh-wsa-row">
               <div className="dsh-wsa-row-body">
-                <div className="dsh-wsa-row-label">服务操作</div>
-                <p className="dsh-wsa-row-desc">重启会短暂中断连接并自动刷新；停止后需在终端重新启动。</p>
+                <div className="dsh-wsa-row-label">{t('restart.actionsLabel')}</div>
+                <p className="dsh-wsa-row-desc">{t('restart.actionsDesc')}</p>
               </div>
               <div className="dsh-wsa-row-control dsh-wsa-btn-group">
                 <div className="dsh-wsa-popover-anchor">
@@ -673,13 +672,13 @@ export function RestartCard({
                     disabled={restartButtonDisabled}
                     className={`dsh-wsa-btn dsh-wsa-btn--warn-outline dsh-wsa-btn--sm${attention ? ' is-attention' : ''}`}
                   >
-                    重启 dsh web
+                    {t('restart.restartBtn')}
                   </button>
                   {confirmAction === 'restart' && !restartButtonDisabled && (
-                    <div role="alertdialog" aria-label="确认重启 dsh web" className="dsh-wsa-popover dsh-wsa-popover--right">
+                    <div role="alertdialog" aria-label={t('restart.restartConfirmAria')} className="dsh-wsa-popover dsh-wsa-popover--right">
                       <div aria-hidden="true" className="dsh-wsa-popover-arrow" />
                       <div className="dsh-wsa-popover-text">
-                        重启期间连接会短暂中断，恢复后页面将自动刷新。
+                        {t('restart.restartConfirmDesc')}
                       </div>
                       <div className="dsh-wsa-popover-actions">
                         <button
@@ -688,7 +687,7 @@ export function RestartCard({
                           disabled={locked}
                           className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
                         >
-                          取消
+                          {t('common.cancel')}
                         </button>
                         <button
                           type="button"
@@ -696,7 +695,7 @@ export function RestartCard({
                           disabled={locked}
                           className="dsh-wsa-btn dsh-wsa-btn--warn dsh-wsa-btn--sm"
                         >
-                          确认重启
+                          {t('restart.restartConfirmBtn')}
                         </button>
                       </div>
                     </div>
@@ -710,13 +709,13 @@ export function RestartCard({
                     disabled={stopButtonDisabled}
                     className="dsh-wsa-btn dsh-wsa-btn--danger-outline dsh-wsa-btn--sm"
                   >
-                    停止 dsh web
+                    {t('restart.stopBtn')}
                   </button>
                   {confirmAction === 'stop' && !stopButtonDisabled && (
-                    <div role="alertdialog" aria-label="确认停止 dsh web" className="dsh-wsa-popover dsh-wsa-popover--right">
+                    <div role="alertdialog" aria-label={t('restart.stopConfirmAria')} className="dsh-wsa-popover dsh-wsa-popover--right">
                       <div aria-hidden="true" className="dsh-wsa-popover-arrow" />
                       <div className="dsh-wsa-popover-text">
-                        停止后网页连接会断开，需要回到终端（dsh web）或服务管理器重新启动。
+                        {t('restart.stopConfirmDesc')}
                       </div>
                       <div className="dsh-wsa-popover-actions">
                         <button
@@ -725,7 +724,7 @@ export function RestartCard({
                           disabled={locked}
                           className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
                         >
-                          取消
+                          {t('common.cancel')}
                         </button>
                         <button
                           type="button"
@@ -733,7 +732,7 @@ export function RestartCard({
                           disabled={locked}
                           className="dsh-wsa-btn dsh-wsa-btn--danger dsh-wsa-btn--sm"
                         >
-                          确认停止
+                          {t('restart.stopConfirmBtn')}
                         </button>
                       </div>
                     </div>
@@ -753,12 +752,12 @@ export function RestartCard({
           <StatusIcon kind={stopped ? 'warning' : 'info'} />
           <span>
             {stopped
-              ? STOPPED_TEXT
+              ? translate('restart.stopped', undefined, locale)
               : stopping
-                ? STOPPING_TEXT
+                ? translate('restart.stopping', undefined, locale)
                 : polling
-                  ? WAITING_TEXT
-                  : REQUESTING_TEXT}
+                  ? translate('restart.waiting', undefined, locale)
+                  : translate('restart.requesting', undefined, locale)}
           </span>
         </div>
       )}
