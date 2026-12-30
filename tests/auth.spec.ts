@@ -4086,3 +4086,119 @@ describe('remote pairing routes', () => {
     expect((JSON.parse(access.body) as { devices: unknown[] }).devices).toHaveLength(1)
   })
 })
+
+describe('i18n and Device Hub integration boundaries', () => {
+  it('serves /login with Accept-CH and initial <html lang> matching request locale', async () => {
+    const { routes } = fakeWebAuthContext('0.0.0.0')
+    const loginRoute = routes.find(route => route.path === '/login')
+    expect(loginRoute).toBeDefined()
+
+    const run = async (headers: Record<string, string>) => {
+      const req = new PassThrough()
+      Object.assign(req, { method: 'GET', url: '/login', socket: { remoteAddress: '192.0.2.1' }, headers })
+      req.end()
+      let statusCode = 0
+      let responseHeaders: Record<string, string | string[]> = {}
+      let body = ''
+      const res = {
+        writeHead: (code: number, h?: Record<string, string | string[]>) => {
+          statusCode = code
+          responseHeaders = h ?? {}
+        },
+        end: (chunk?: string) => { body = chunk ?? '' },
+      } as unknown as ServerResponse
+      await loginRoute!.handler(req as unknown as IncomingMessage, res)
+      return { statusCode, headers: responseHeaders, body }
+    }
+
+    const zh = await run({ 'accept-language': 'zh-CN,zh;q=0.9' })
+    expect(zh.statusCode).toBe(200)
+    expect(zh.headers['accept-ch']).toContain('Sec-CH-UA-Model')
+    expect(zh.body).toContain('<html lang="zh-CN">')
+
+    const en = await run({ 'accept-language': 'en-US,en;q=0.9' })
+    expect(en.statusCode).toBe(200)
+    expect(en.body).toContain('<html lang="en">')
+  })
+
+  it('injects Accept-CH meta case-insensitively without duplicating existing tags', () => {
+    const taps: Array<(html: string) => string> = []
+    const webServer = {
+      host: '0.0.0.0',
+      port: 3080,
+      exact: new Map<string, WebRoute>(),
+      prefixes: new Map<string, WebRoute>(),
+      upgrades: new Map(),
+      fallback: undefined,
+      register: () => () => {},
+      registerUpgrade: () => () => {},
+      registerFallback: () => () => {},
+      tapIndex: (fn: (html: string) => string) => { taps.push(fn) },
+    }
+    const ctx = {
+      get: (key: string) => (key === 'webStartup' ? { trustedHosts: [] } : undefined),
+      provide: () => {},
+      effect: (fn: () => void) => { fn() },
+      on: () => () => {},
+      webServer,
+      logger: { info: () => {}, warn: () => {} },
+    } as unknown as Context
+    apply(ctx, {})
+
+    expect(taps.length).toBeGreaterThan(0)
+    const tappedUpper = taps[0]!('<html><HEAD><title>t</title></HEAD><body></body></html>')
+    expect(tappedUpper).toContain('<meta http-equiv="Accept-CH"')
+
+    const already = '<html><head><meta http-equiv="accept-ch" content="Sec-CH-UA-Model"></head><body></body></html>'
+    const tappedAgain = taps[0]!(already)
+    expect(tappedAgain.match(/http-equiv=["']?accept-ch/gi)).toHaveLength(1)
+  })
+
+  it('falls back to ctx.effect for deviceHub detach when inject scope lacks effect', () => {
+    const cleanups: Array<() => unknown> = []
+    let logoutUnregistered = false
+    let injectCb: ((scope: { deviceHub?: unknown; connection?: unknown }) => void) | undefined
+    const webServer = {
+      host: '0.0.0.0',
+      port: 3080,
+      exact: new Map<string, WebRoute>(),
+      prefixes: new Map<string, WebRoute>(),
+      upgrades: new Map(),
+      fallback: undefined,
+      register: () => () => {},
+      registerUpgrade: () => () => {},
+      registerFallback: () => () => {},
+      tapIndex: () => {},
+    }
+    const ctx = {
+      get: (key: string) => (key === 'webStartup' ? { trustedHosts: [] } : undefined),
+      provide: () => {},
+      effect: (fn: () => unknown) => {
+        const result = fn()
+        if (typeof result === 'function') cleanups.push(result as () => unknown)
+      },
+      inject: (deps: readonly string[], cb: (scope: { deviceHub?: unknown; connection?: unknown }) => void) => {
+        if (deps.includes('deviceHub') && deps.includes('connection')) injectCb = cb
+      },
+      on: () => () => {},
+      webServer,
+      logger: { info: () => {}, warn: () => {} },
+    } as unknown as Context
+    apply(ctx, {})
+    expect(injectCb).toBeDefined()
+
+    injectCb!({
+      deviceHub: {
+        bind: () => () => {},
+        pending: () => () => {},
+        registerLogoutProvider: () => () => { logoutUnregistered = true },
+      },
+      connection: {
+        createPeer: () => ({ id: 'p1', signal: new AbortController().signal, dispose: () => {} }),
+      },
+    })
+    expect(logoutUnregistered).toBe(false)
+    for (const cleanup of cleanups) cleanup()
+    expect(logoutUnregistered).toBe(true)
+  })
+})

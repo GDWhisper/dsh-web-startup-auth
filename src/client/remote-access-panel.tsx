@@ -690,7 +690,10 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
                     </div>
                     <div className="dsh-wsa-invite-body">
                       <p className="dsh-wsa-invite-countdown">
-                        {t('remote.inviteRemaining', { remaining: formatRemaining(remainingMs) })}
+                        {(() => {
+                          const [before = '', after = ''] = translate('remote.inviteRemaining', { remaining: '\u0000' }, locale).split('\u0000')
+                          return <>{before}<strong>{formatRemaining(remainingMs)}</strong>{after}</>
+                        })()}
                       </p>
                       <div className="dsh-wsa-invite-linkrow">
                         <code className="dsh-wsa-invite-link">{invite.url}</code>

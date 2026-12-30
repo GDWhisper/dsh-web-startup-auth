@@ -63,7 +63,7 @@ import {
 import { startActiveLogRotation } from './log-rotation.ts'
 import { createEventLogWriter, EVENT_LOG_PATH, resolveEventLogFile } from './event-log.ts'
 import { createEventLogHandler } from './event-log-routes.ts'
-import { LOGIN_PAGE_HTML } from './login-page.ts'
+import { renderLoginPageHtml } from './login-page.ts'
 import { issueSlider, parseSliderTheme, verifySlider } from './slider/index.ts'
 import { LOGIN_INVITE_TTL_MS, LoginInviteStore } from './login-invite.ts'
 import {
@@ -1387,6 +1387,8 @@ export function apply(ctx: Context, _config: Config): void {
       const detach = deviceHubBridge.attach(scope.deviceHub, scope.connection)
       if (typeof scope.effect === 'function') {
         scope.effect(() => detach, 'web-auth: deviceHub bridge')
+      } else {
+        ctx.effect(() => detach, 'web-auth: deviceHub bridge')
       }
     })
   }
@@ -1654,7 +1656,7 @@ export function apply(ctx: Context, _config: Config): void {
         'content-type': 'text/html; charset=utf-8',
         'accept-ch': BROWSER_DEVICE_HINTS,
       })
-      res.end(LOGIN_PAGE_HTML)
+      res.end(renderLoginPageHtml(resolveRequestLocale(req.headers)))
     },
   })), 'web-auth: /login route')
 
@@ -2624,9 +2626,11 @@ export function apply(ctx: Context, _config: Config): void {
   // When the SPA boots without a valid session, send it to the login page.
   // Static assets still load without auth; the SPA shell redirects early.
   webServer.tapIndex((html) => {
+    // Browsers only emit high-entropy Client Hints over secure contexts
+    // (HTTPS or localhost); plain HTTP LAN requests still fall back to UA.
     const acceptChMeta = `<meta http-equiv="Accept-CH" content="${BROWSER_DEVICE_HINTS}">`
-    if (html.includes('</head>') && !html.includes('http-equiv="Accept-CH"')) {
-      html = html.replace('</head>', `${acceptChMeta}</head>`)
+    if (/<\/head>/i.test(html) && !/<meta\b[^>]*http-equiv\s*=\s*["']?accept-ch["']?/i.test(html)) {
+      html = html.replace(/<\/head>/i, match => `${acceptChMeta}${match}`)
     }
     const script = `<script>
 ;(function () {

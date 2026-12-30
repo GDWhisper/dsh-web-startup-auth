@@ -258,7 +258,7 @@ export class PluginUpdateClient {
       try {
         const response = await this.fetchImpl(
           `${UPDATE_NOTES_PATH}?version=${encodeURIComponent(version)}${force ? '&refresh=1' : ''}`,
-          { credentials: 'same-origin', cache: 'no-store' },
+          { credentials: 'same-origin', cache: 'no-store', headers: localeFetchHeaders() },
         )
         notes = response.ok
           ? sanitizeNotes(await response.json(), version, page)

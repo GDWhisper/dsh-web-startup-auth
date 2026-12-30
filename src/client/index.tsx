@@ -74,7 +74,7 @@ type StatusRead = { body: AuthStatusBody } | { failed: true }
 /** Reads `/api/auth/status`; never rejects, so callers need no try/catch. */
 async function readStatus(): Promise<StatusRead> {
   try {
-    const res = await fetch('/api/auth/status')
+    const res = await fetch('/api/auth/status', { headers: localeFetchHeaders() })
     if (!res.ok) return { failed: true }
     return { body: (await res.json()) as AuthStatusBody }
   } catch {
@@ -85,7 +85,7 @@ async function readStatus(): Promise<StatusRead> {
 /** Reads the loopback-login policy; `undefined` means "could not read". */
 async function readPolicy(): Promise<boolean | undefined> {
   try {
-    const res = await fetch('/api/auth/policy')
+    const res = await fetch('/api/auth/policy', { headers: localeFetchHeaders() })
     if (!res.ok) return undefined
     const data = (await res.json()) as { requireLoopbackLogin?: boolean }
     return typeof data.requireLoopbackLogin === 'boolean' ? data.requireLoopbackLogin : undefined
@@ -97,7 +97,7 @@ async function readPolicy(): Promise<boolean | undefined> {
 /** Reads the configured session lifetime; `undefined` means "could not read". */
 async function readSessionMaxAge(): Promise<number | undefined> {
   try {
-    const res = await fetch('/api/auth/session-max-age')
+    const res = await fetch('/api/auth/session-max-age', { headers: localeFetchHeaders() })
     if (!res.ok) return undefined
     const data = (await res.json()) as { days?: number }
     return typeof data.days === 'number' ? data.days : undefined
@@ -109,7 +109,7 @@ async function readSessionMaxAge(): Promise<number | undefined> {
 /** Reads the slider-puzzle switch; `undefined` means "could not read". */
 async function readSlideVerification(): Promise<boolean | undefined> {
   try {
-    const res = await fetch('/api/auth/challenge-policy')
+    const res = await fetch('/api/auth/challenge-policy', { headers: localeFetchHeaders() })
     if (!res.ok) return undefined
     const data = (await res.json()) as { slideVerification?: unknown }
     return typeof data.slideVerification === 'boolean' ? data.slideVerification : undefined
@@ -128,7 +128,7 @@ type AboutBody = { version?: string; repository?: string }
  */
 async function readAbout(): Promise<AboutBody | undefined> {
   try {
-    const res = await fetch('/api/auth/about')
+    const res = await fetch('/api/auth/about', { headers: localeFetchHeaders() })
     if (!res.ok) return undefined
     const data = (await res.json()) as { version?: unknown; repository?: unknown }
     return {

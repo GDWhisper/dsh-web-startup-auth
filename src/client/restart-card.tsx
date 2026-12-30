@@ -128,6 +128,7 @@ export async function readRestartStatus(): Promise<RestartStatusRead> {
     const res = await fetch('/api/remote/restart/status', {
       credentials: 'same-origin',
       cache: 'no-store',
+      headers: localeFetchHeaders(),
     })
     if (!res.ok) return { failed: true }
     const body = parseRestartStatus(await res.json())
@@ -346,6 +347,7 @@ export function RestartCard({
         const res = await fetch('/api/remote/restart/status', {
           credentials: 'same-origin',
           cache: 'no-store',
+          headers: localeFetchHeaders(),
           signal: controller.signal,
         })
         if (!pollingActiveRef.current || !mountedRef.current) return

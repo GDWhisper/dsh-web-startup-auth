@@ -5,7 +5,7 @@
  * formatting / filter helpers so every decision is directly unit-testable.
  */
 
-import { localeFetchHeaders, t as translate, type UiLocale } from './i18n.ts'
+import { localeFetchHeaders, t as translate, type MessageKey, type UiLocale } from './i18n.ts'
 
 export const EVENT_LOG_API_PATH = '/api/remote/logs'
 export const EVENT_LOG_PAGE_SIZE = 100
@@ -167,6 +167,21 @@ export const META_KEY_LABELS: Record<string, string> = {
   logFile: '日志',
 }
 
+const META_LABEL_MESSAGE_KEYS: Readonly<Partial<Record<string, MessageKey>>> = {
+  username: 'logs.meta.username',
+  oldUsername: 'logs.meta.oldUsername',
+  newUsername: 'logs.meta.newUsername',
+  days: 'logs.meta.days',
+  enabled: 'logs.meta.enabled',
+  previousSize: 'logs.meta.previousSize',
+  reason: 'logs.meta.reason',
+  bindHost: 'logs.meta.bindHost',
+  credentials: 'logs.meta.credentials',
+  fromVersion: 'logs.meta.fromVersion',
+  toVersion: 'logs.meta.toVersion',
+  mode: 'logs.meta.mode',
+  logFile: 'logs.meta.logFile',
+}
 /**
  * Build a deterministic deduplication signature for a log entry.
  * Sorts `meta` keys so entries with the same metadata in different insertion
@@ -310,10 +325,13 @@ export function formatMetaEntries(meta?: EventLogMeta, locale?: UiLocale): MetaD
   const result: MetaDisplayEntry[] = []
   for (const [key, raw] of Object.entries(meta)) {
     if (raw === undefined || raw === null) continue
-    const labelKey = META_KEY_LABELS[key] !== undefined && key !== 'ip' && key !== 'tls'
-      ? (`logs.meta.${key}` as Parameters<typeof translate>[0])
+    const labelKey = Object.prototype.hasOwnProperty.call(META_LABEL_MESSAGE_KEYS, key)
+      ? META_LABEL_MESSAGE_KEYS[key]
       : undefined
-    const label = labelKey !== undefined ? translate(labelKey, undefined, locale) : (META_KEY_LABELS[key] ?? key)
+    const fallbackLabel = Object.prototype.hasOwnProperty.call(META_KEY_LABELS, key)
+      ? META_KEY_LABELS[key]
+      : key
+    const label = labelKey !== undefined ? translate(labelKey, undefined, locale) : (fallbackLabel ?? key)
     let value: string
     if (typeof raw === 'boolean') {
       value = translate(raw ? 'logs.meta.boolTrue' : 'logs.meta.boolFalse', undefined, locale)

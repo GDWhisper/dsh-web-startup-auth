@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { LOGIN_PAGE_HTML } from '../src/login-page.ts'
+import { LOGIN_PAGE_HTML, renderLoginPageHtml } from '../src/login-page.ts'
 
 /**
  * The login page is a standalone document: the browser half registers nowhere
@@ -36,6 +36,11 @@ describe('login page', () => {
     const dark = /@media \(prefers-color-scheme: dark\) \{([\s\S]*?)^    \}/m.exec(LOGIN_PAGE_HTML)?.[1]
     expect(dark).toBeDefined()
     expect(dark).toMatch(/\.logo\s*\{[^}]*filter:\s*invert\(1\)/)
+  })
+
+  it('aligns initial <html lang> with the negotiated locale', () => {
+    expect(renderLoginPageHtml('zh')).toContain('<html lang="zh-CN">')
+    expect(renderLoginPageHtml('en')).toContain('<html lang="en">')
   })
 })
 

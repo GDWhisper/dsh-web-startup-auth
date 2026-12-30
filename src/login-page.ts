@@ -14,6 +14,7 @@
  */
 
 import { CANVAS_HEIGHT, CANVAS_WIDTH } from './slider/challenge.ts'
+import type { UiLocale } from './i18n.ts'
 
 export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
 <html lang="en">
@@ -1285,3 +1286,13 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
   </script>
 </body>
 </html>`
+
+/**
+ * Return the login page HTML with its initial `<html lang>` aligned to the
+ * request's negotiated locale so the first frame matches before JS runs.
+ * @param locale - negotiated UI locale (`'zh'` or `'en'`).
+ */
+export function renderLoginPageHtml(locale: UiLocale): string {
+  const lang = locale === 'zh' ? 'zh-CN' : 'en'
+  return LOGIN_PAGE_HTML.replace('<html lang="en">', `<html lang="${lang}">`)
+}

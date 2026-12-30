@@ -169,6 +169,21 @@ describe('formatMetaEntries', () => {
   it('returns an empty list when meta is absent', () => {
     expect(formatMetaEntries(undefined)).toEqual([])
   })
+
+  it('localizes known meta keys in English without touching prototype keys', () => {
+    const entries = formatMetaEntries({
+      ip: '127.0.0.1',
+      tls: true,
+      reason: 'expired',
+      constructor: 'raw',
+    }, 'en')
+    expect(entries).toEqual([
+      { key: 'ip', label: 'IP', value: '127.0.0.1' },
+      { key: 'tls', label: 'TLS', value: 'Yes' },
+      { key: 'reason', label: 'Reason', value: 'expired' },
+      { key: 'constructor', label: 'constructor', value: 'raw' },
+    ])
+  })
 })
 
 describe('getEventLogEntrySignature', () => {

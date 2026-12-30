@@ -211,4 +211,64 @@ describe('SessionLedger', () => {
     expect(ledger.list().map(record => record.id)).toEqual([validId])
     expect(readFileSync(file, 'utf8')).toContain(validId)
   })
+
+  it('updates device metadata, clears stale fields on browser switch, and persists deviceId', () => {
+    const now = 1_000_000
+    const ledger = new SessionLedger(file, { now: () => now })
+    ledger.setSecretFingerprint('fp1')
+    const { record } = ledger.create({
+      username: 'admin',
+      expiresAt: now + 60_000,
+      browser: 'Chrome',
+      browserVersion: '131.0',
+      platform: 'iOS',
+      model: 'iPhone',
+      kind: 'phone',
+    })
+
+    // Unchanged facts do not rewrite the file.
+    expect(ledger.updateDevice(record.id, { browser: 'Chrome', browserVersion: '131.0' })).toBe(false)
+
+    // Switching browser drops the stale browserVersion while keeping concrete kind/model.
+    expect(ledger.updateDevice(record.id, {
+      browser: 'Safari',
+      platform: 'iOS',
+      platformVersion: '18.2',
+      kind: 'browser',
+    })).toBe(true)
+    const updated = ledger.get(record.id)
+    expect(updated?.browser).toBe('Safari')
+    expect(updated?.browserVersion).toBeUndefined()
+    expect(updated?.platformVersion).toBe('18.2')
+    expect(updated?.model).toBe('iPhone')
+    expect(updated?.kind).toBe('phone')
+
+    expect(ledger.setDeviceId(record.id, 'dev-uuid-1')).toBe(true)
+    expect(ledger.setDeviceId(record.id, 'dev-uuid-1')).toBe(false)
+    const reopened = new SessionLedger(file, { now: () => now })
+    expect(reopened.get(record.id)?.deviceId).toBe('dev-uuid-1')
+    expect(reopened.get(record.id)?.browserVersion).toBeUndefined()
+  })
+
+  it('rolls back updateDevice and setDeviceId in memory when saving fails', () => {
+    const now = 1_000_000
+    const local = new SessionLedger(file, { now: () => now })
+    local.setSecretFingerprint('fp1')
+    const created = local.create({
+      username: 'admin',
+      expiresAt: now + 60_000,
+      browser: 'Chrome',
+      browserVersion: '131.0',
+      platform: 'Linux',
+    })
+    ;(local as unknown as { save: () => void }).save = () => { throw new Error('disk full') }
+    expect(local.updateDevice(created.record.id, { browser: 'Firefox', platform: 'Windows' })).toBe(false)
+    expect(local.get(created.record.id)).toMatchObject({
+      browser: 'Chrome',
+      browserVersion: '131.0',
+      platform: 'Linux',
+    })
+    expect(local.setDeviceId(created.record.id, 'dev-fail')).toBe(false)
+    expect(local.get(created.record.id)?.deviceId).toBeUndefined()
+  })
 })
