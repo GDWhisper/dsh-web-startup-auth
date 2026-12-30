@@ -217,6 +217,86 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
       opacity: 0.6;
       cursor: not-allowed;
     }
+    /* Device pairing card: an alternative to password login on another
+       device. It lives inside the same card below a divider when the server
+       reports an administrator exists. */
+    .pairing-divider {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 18px 0 12px;
+      font-size: 12px;
+      color: var(--dsh-muted);
+    }
+    .pairing-divider::before,
+    .pairing-divider::after {
+      content: '';
+      flex: 1;
+      height: 1px;
+      background: var(--dsh-border);
+    }
+    .pairing-card {
+      text-align: left;
+    }
+    .pairing-title {
+      font-size: 14px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .pairing-desc {
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--dsh-muted);
+      margin-bottom: 10px;
+    }
+    .pairing-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 26px;
+      font-weight: 600;
+      letter-spacing: 4px;
+      text-align: center;
+      padding: 10px 0 10px 4px;
+      margin: 8px 0 10px;
+      border: 1px solid var(--dsh-border);
+      border-radius: 8px;
+      background: var(--dsh-input-bg);
+      user-select: all;
+    }
+    .pairing-status {
+      min-height: 18px;
+      font-size: 12px;
+      color: var(--dsh-muted);
+      text-align: center;
+      margin-bottom: 2px;
+    }
+    .pairing-countdown {
+      min-height: 18px;
+      font-size: 12px;
+      color: var(--dsh-muted);
+      text-align: center;
+      margin-bottom: 8px;
+    }
+    .pairing-error {
+      min-height: 18px;
+      font-size: 12px;
+      color: var(--dsh-error);
+      margin-bottom: 8px;
+    }
+    .pairing-actions {
+      display: flex;
+      gap: 8px;
+    }
+    .pairing-actions button {
+      flex: 1;
+    }
+    button.pairing-secondary {
+      background: transparent;
+      color: var(--dsh-fg);
+      border: 1px solid var(--dsh-border);
+    }
+    button.pairing-secondary:hover {
+      background: var(--dsh-input-bg);
+    }
     .footer {
       margin-top: 20px;
       font-size: 12px;
@@ -287,6 +367,21 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
     <div class="error" id="error"></div>
     <button type="submit" id="submit-btn">登录</button>
     <p class="footer">DeepSeek Harness</p>
+    <div class="pairing-divider" id="pairing-divider" style="display:none"><span>或</span></div>
+    <section class="pairing-card" id="pairing-card" style="display:none" aria-labelledby="pairing-title">
+      <h2 class="pairing-title" id="pairing-title">设备配对</h2>
+      <p class="pairing-desc" id="pairing-desc">
+        在已登录的设备上打开「设置 → 远程&amp;认证 → 远程访问」，核对并批准此处的配对码。
+      </p>
+      <div class="pairing-code" id="pairing-code" style="display:none"></div>
+      <p class="pairing-status" id="pairing-status" role="status" aria-live="polite"></p>
+      <p class="pairing-countdown" id="pairing-countdown" role="timer" aria-live="off"></p>
+      <p class="pairing-error" id="pairing-error" role="alert"></p>
+      <div class="pairing-actions">
+        <button type="button" id="pairing-request">申请设备配对</button>
+        <button type="button" class="pairing-secondary" id="pairing-cancel" style="display:none">取消申请</button>
+      </div>
+    </section>
   </form>
 
   <script>
@@ -335,6 +430,435 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
           }
         }
       }
+      // ── Device pairing ────────────────────────────────────────────────────
+      // An unauthenticated browser can request pairing instead of typing a
+      // password. The id and private secret are generated here and never
+      // leave the page except in same-origin JSON POST bodies; the server only
+      // retains a digest of the secret and shows the administrator an 8-char
+      // display code plus this connection's source IP. Pairing is available
+      // only after /api/auth/status confirms an administrator exists.
+      var pairingCard = document.getElementById('pairing-card')
+      var pairingDivider = document.getElementById('pairing-divider')
+      var pairingCodeEl = document.getElementById('pairing-code')
+      var pairingStatusEl = document.getElementById('pairing-status')
+      var pairingCountdownEl = document.getElementById('pairing-countdown')
+      var pairingErrorEl = document.getElementById('pairing-error')
+      var pairingRequestBtn = document.getElementById('pairing-request')
+      var pairingCancelBtn = document.getElementById('pairing-cancel')
+      var PAIRING_HTTP_TIMEOUT_MS = 10000
+      var pairingState = {
+        id: '',
+        secret: '',
+        code: '',
+        expiresAt: 0,
+        pollIntervalMs: 2000,
+        phase: 'idle',
+        timer: null,
+        inFlight: false,
+        cancelInFlight: false,
+        retryCount: 0,
+        expiryChecked: false,
+        errorText: '',
+        epoch: 0,
+        activeRequest: null
+      }
+      function pairingRandomBytes(length) {
+        var bytes = new Uint8Array(length)
+        window.crypto.getRandomValues(bytes)
+        return bytes
+      }
+      function pairingBase64Url(bytes) {
+        var binary = ''
+        for (var index = 0; index < bytes.length; index += 1) binary += String.fromCharCode(bytes[index])
+        return window.btoa(binary).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '')
+      }
+      function pairingNewId() {
+        // randomUUID needs a secure context; plain-HTTP LAN deployments fall
+        // back to a v4 UUID built from random bytes, which are available in
+        // every context.
+        if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+          try { return window.crypto.randomUUID() } catch (error) { /* fall through */ }
+        }
+        var bytes = pairingRandomBytes(16)
+        bytes[6] = (bytes[6] & 0x0f) | 0x40
+        bytes[8] = (bytes[8] & 0x3f) | 0x80
+        var hex = ''
+        for (var index = 0; index < 16; index += 1) hex += (bytes[index] + 256).toString(16).slice(1)
+        return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20)
+      }
+      function pairingNewCredential() {
+        return { id: pairingNewId(), secret: pairingBase64Url(pairingRandomBytes(32)) }
+      }
+      function pairingFormatCode(code) {
+        return code.length === 8 ? code.slice(0, 4) + ' ' + code.slice(4) : code
+      }
+      function pairingRemainingSeconds() {
+        return Math.max(0, Math.ceil((pairingState.expiresAt - Date.now()) / 1000))
+      }
+      function pairingResetCredential() {
+        pairingState.id = ''
+        pairingState.secret = ''
+        pairingState.code = ''
+        pairingState.expiresAt = 0
+      }
+      function pairingClearTimer() {
+        if (pairingState.timer !== null) {
+          window.clearTimeout(pairingState.timer)
+          pairingState.timer = null
+        }
+      }
+      function pairingAbortActive() {
+        var request = pairingState.activeRequest
+        pairingState.activeRequest = null
+        if (request !== null && request.controller !== null) {
+          try { request.controller.abort() } catch (error) { /* already settled */ }
+        }
+      }
+      function pairingPost(path, payload) {
+        var request = { controller: null, timer: null }
+        if (typeof window.AbortController === 'function') {
+          request.controller = new window.AbortController()
+          request.timer = window.setTimeout(function () {
+            try { request.controller.abort() } catch (error) { /* already settled */ }
+          }, PAIRING_HTTP_TIMEOUT_MS)
+        }
+        pairingState.activeRequest = request
+        var options = {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload)
+        }
+        if (request.controller !== null) options.signal = request.controller.signal
+        return fetch(path, options)
+          .then(function (res) {
+            return res.json().catch(function () { return {} }).then(function (data) {
+              return { status: res.status, data: data }
+            })
+          })
+          .finally(function () {
+            if (request.timer !== null) window.clearTimeout(request.timer)
+            if (pairingState.activeRequest === request) pairingState.activeRequest = null
+          })
+      }
+      function pairingSchedule(delay) {
+        pairingClearTimer()
+        pairingState.timer = window.setTimeout(function () {
+          pairingState.timer = null
+          pairingPoll()
+        }, Math.max(0, delay))
+      }
+      function pairingRender() {
+        var state = pairingState
+        var showCode = (state.phase === 'pending' || state.phase === 'poll-error') && state.code !== ''
+        pairingCodeEl.style.display = showCode ? 'block' : 'none'
+        pairingCodeEl.textContent = showCode ? pairingFormatCode(state.code) : ''
+        pairingCountdownEl.textContent = ''
+        pairingErrorEl.textContent = state.errorText || ''
+        pairingRequestBtn.disabled = state.inFlight || state.cancelInFlight
+        pairingCancelBtn.disabled = state.cancelInFlight
+        pairingRequestBtn.style.display = 'none'
+        pairingCancelBtn.style.display = 'none'
+        if (state.phase === 'requesting') {
+          pairingStatusEl.textContent = '正在提交配对申请…'
+          pairingCancelBtn.style.display = ''
+          pairingCancelBtn.textContent = '取消申请'
+          return
+        }
+        if (state.phase === 'pending') {
+          pairingStatusEl.textContent = '等待管理员批准'
+          pairingCountdownEl.textContent = '剩余 ' + pairingRemainingSeconds() + ' 秒'
+          pairingCancelBtn.style.display = ''
+          pairingCancelBtn.textContent = '取消申请'
+          return
+        }
+        if (state.phase === 'poll-error') {
+          pairingStatusEl.textContent = '暂时无法查询配对状态'
+          pairingCountdownEl.textContent = '剩余 ' + pairingRemainingSeconds() + ' 秒'
+          pairingRequestBtn.style.display = ''
+          pairingRequestBtn.textContent = '重试查询'
+          pairingCancelBtn.style.display = ''
+          pairingCancelBtn.textContent = '取消申请'
+          return
+        }
+        if (state.phase === 'done') {
+          pairingStatusEl.textContent = '已批准，正在进入…'
+          return
+        }
+        pairingRequestBtn.style.display = ''
+        if (state.phase === 'denied') {
+          pairingStatusEl.textContent = '配对申请已被拒绝。'
+          pairingRequestBtn.textContent = '重新申请'
+        } else if (state.phase === 'cancelled') {
+          pairingStatusEl.textContent = '已取消配对申请。'
+          pairingRequestBtn.textContent = '申请设备配对'
+        } else if (state.phase === 'expired') {
+          pairingStatusEl.textContent = '配对申请已过期，请重新申请。'
+          pairingRequestBtn.textContent = '重新申请'
+        } else if (state.phase === 'error') {
+          pairingStatusEl.textContent = ''
+          pairingRequestBtn.textContent = state.id !== '' ? '重试申请' : '申请设备配对'
+          if (state.id !== '') {
+            pairingCancelBtn.style.display = ''
+            pairingCancelBtn.textContent = '取消申请'
+          }
+        } else {
+          pairingStatusEl.textContent = ''
+          pairingRequestBtn.textContent = '申请设备配对'
+        }
+      }
+      function pairingFinish(phase, errorText) {
+        pairingClearTimer()
+        pairingAbortActive()
+        pairingState.epoch += 1
+        pairingState.inFlight = false
+        pairingState.cancelInFlight = false
+        pairingState.errorText = errorText || ''
+        pairingState.phase = phase
+        if (phase === 'denied' || phase === 'cancelled' || phase === 'expired') pairingResetCredential()
+        pairingRender()
+      }
+      function pairingTransientFailure() {
+        if (pairingState.phase === 'done') return
+        pairingState.retryCount += 1
+        if (pairingState.retryCount <= 3) {
+          pairingState.errorText = '网络不稳定，正在重试查询…'
+          pairingRender()
+          var delay = Math.min(10000, pairingState.pollIntervalMs * Math.pow(2, pairingState.retryCount - 1))
+          pairingSchedule(delay)
+          return
+        }
+        pairingClearTimer()
+        pairingState.phase = 'poll-error'
+        pairingState.errorText = '查询配对状态失败，请点击重试。'
+        pairingRender()
+      }
+      function pairingHandleTerminal(result) {
+        var data = result.data || {}
+        if (result.status === 200 && (data.status === 'denied' || data.status === 'cancelled' || data.status === 'expired')) {
+          pairingFinish(data.status)
+          return true
+        }
+        if (result.status === 200 && data.status === 'completed') {
+          pairingClearTimer()
+          pairingAbortActive()
+          pairingState.epoch += 1
+          pairingState.inFlight = false
+          pairingState.cancelInFlight = false
+          pairingState.errorText = ''
+          pairingState.phase = 'done'
+          pairingRender()
+          window.location.href = '/'
+          return true
+        }
+        return false
+      }
+      function pairingPoll() {
+        if (pairingState.inFlight) return
+        if (pairingState.id === '' || pairingState.secret === '') return
+        if (pairingState.phase !== 'pending' && pairingState.phase !== 'poll-error') return
+        var epoch = ++pairingState.epoch
+        pairingState.inFlight = true
+        pairingClearTimer()
+        pairingRender()
+        pairingPost('/api/auth/pairing/status', { id: pairingState.id, secret: pairingState.secret })
+          .then(function (result) {
+            if (pairingState.epoch !== epoch) return
+            if (pairingHandleTerminal(result)) return
+            pairingState.inFlight = false
+            var data = result.data || {}
+            if (result.status === 200 && data.status === 'pending') {
+              pairingState.phase = 'pending'
+              pairingState.errorText = ''
+              pairingState.retryCount = 0
+              pairingRender()
+              pairingSchedule(pairingState.pollIntervalMs)
+              return
+            }
+            if (result.status === 429) {
+              pairingState.errorText = ''
+              pairingRender()
+              pairingSchedule(pairingState.pollIntervalMs)
+              return
+            }
+            if (result.status === 400) {
+              pairingFinish('expired', '配对状态无法确认，请重新申请。')
+              return
+            }
+            pairingTransientFailure()
+          })
+          .catch(function () {
+            if (pairingState.epoch !== epoch) return
+            pairingState.inFlight = false
+            pairingTransientFailure()
+          })
+      }
+      function pairingRequest() {
+        if (pairingState.inFlight || pairingState.cancelInFlight) return
+        if (pairingState.phase === 'pending' || pairingState.phase === 'requesting' || pairingState.phase === 'done') return
+        if (!window.crypto || typeof window.crypto.getRandomValues !== 'function') {
+          pairingState.phase = 'error'
+          pairingResetCredential()
+          pairingState.errorText = '当前浏览器无法生成安全的配对凭据，请改用密码登录。'
+          pairingRender()
+          return
+        }
+        if (pairingState.id === '' || pairingState.secret === '') {
+          var credential = pairingNewCredential()
+          pairingState.id = credential.id
+          pairingState.secret = credential.secret
+          pairingState.code = ''
+        }
+        pairingClearTimer()
+        pairingAbortActive()
+        var epoch = ++pairingState.epoch
+        pairingState.phase = 'requesting'
+        pairingState.inFlight = true
+        pairingState.errorText = ''
+        pairingState.expiryChecked = false
+        pairingState.retryCount = 0
+        pairingRender()
+        pairingPost('/api/auth/pairing/request', { id: pairingState.id, secret: pairingState.secret })
+          .then(function (result) {
+            if (pairingState.epoch !== epoch) return
+            pairingState.inFlight = false
+            var data = result.data || {}
+            if (result.status === 200 && typeof data.code === 'string' && data.code.length === 8) {
+              pairingState.code = data.code
+              pairingState.expiresAt = Date.now() + (typeof data.expiresInMs === 'number' && data.expiresInMs > 0 ? data.expiresInMs : 300000)
+              pairingState.pollIntervalMs = typeof data.pollIntervalMs === 'number' && data.pollIntervalMs >= 500 ? data.pollIntervalMs : 2000
+              pairingState.phase = 'pending'
+              pairingState.errorText = ''
+              pairingRender()
+              pairingSchedule(pairingState.pollIntervalMs)
+              return
+            }
+            if (result.status === 429) {
+              pairingState.phase = 'error'
+              pairingState.errorText = '当前配对申请较多，请稍后再试。'
+              pairingRender()
+              return
+            }
+            if (result.status === 409) {
+              pairingState.phase = 'error'
+              pairingState.errorText = '尚未设置管理员账号，无法申请配对。'
+              pairingRender()
+              return
+            }
+            if (result.status === 400) {
+              pairingResetCredential()
+              pairingState.phase = 'error'
+              pairingState.errorText = '配对申请无效，请重新申请。'
+              pairingRender()
+              return
+            }
+            pairingState.phase = 'error'
+            pairingState.errorText = '申请结果不确定，请重试。'
+            pairingRender()
+          })
+          .catch(function () {
+            if (pairingState.epoch !== epoch) return
+            pairingState.inFlight = false
+            pairingState.phase = 'error'
+            pairingState.errorText = '申请结果不确定，请重试。'
+            pairingRender()
+          })
+      }
+      function pairingPrimaryAction() {
+        if (pairingState.phase === 'poll-error') {
+          pairingState.retryCount = 0
+          pairingState.errorText = ''
+          pairingPoll()
+          return
+        }
+        pairingRequest()
+      }
+      function pairingCancel() {
+        if (pairingState.cancelInFlight) return
+        if (pairingState.id === '' || pairingState.secret === '') return
+        var phase = pairingState.phase
+        if (phase !== 'pending' && phase !== 'poll-error' && phase !== 'error' && phase !== 'requesting') return
+        // A creation whose outcome is unknown (error/requesting) has no local
+        // ticket yet; cancelling it is reported as a plain cancellation even
+        // if the server answers 'expired' for the never-created credential.
+        var wasUncertain = phase === 'error' || phase === 'requesting'
+        pairingState.cancelInFlight = true
+        pairingClearTimer()
+        pairingAbortActive()
+        pairingState.inFlight = false
+        var epoch = ++pairingState.epoch
+        pairingState.errorText = ''
+        pairingRender()
+        pairingPost('/api/auth/pairing/cancel', { id: pairingState.id, secret: pairingState.secret })
+          .then(function (result) {
+            if (pairingState.epoch !== epoch) return
+            pairingState.cancelInFlight = false
+            var data = result.data || {}
+            if (wasUncertain && result.status === 200 && data.status === 'expired') {
+              pairingFinish('cancelled')
+              return
+            }
+            if (pairingHandleTerminal(result)) return
+            // The cancellation outcome is unknown (for example a lost
+            // response): keep the credentials and resume polling so the
+            // browser cannot get stuck on a request that may be gone.
+            pairingState.cancelInFlight = false
+            pairingState.inFlight = false
+            pairingState.phase = 'pending'
+            pairingState.errorText = '取消结果不确定，正在确认…'
+            pairingState.retryCount = 0
+            pairingRender()
+            pairingSchedule(pairingState.pollIntervalMs)
+          })
+          .catch(function () {
+            if (pairingState.epoch !== epoch) return
+            pairingState.cancelInFlight = false
+            pairingState.inFlight = false
+            pairingState.phase = 'pending'
+            pairingState.errorText = '取消结果不确定，正在确认…'
+            pairingState.retryCount = 0
+            pairingRender()
+            pairingSchedule(pairingState.pollIntervalMs)
+          })
+      }
+      function pairingFinalCheck(retried) {
+        if (pairingState.id === '' || pairingState.secret === '') return
+        if (pairingState.inFlight || pairingState.cancelInFlight) return
+        var epoch = ++pairingState.epoch
+        pairingState.inFlight = true
+        pairingRender()
+        pairingPost('/api/auth/pairing/status', { id: pairingState.id, secret: pairingState.secret })
+          .then(function (result) {
+            if (pairingState.epoch !== epoch) return
+            if (pairingHandleTerminal(result)) return
+            pairingState.inFlight = false
+            if (result.status === 429 && !retried) {
+              window.setTimeout(function () {
+                if (pairingState.epoch !== epoch) return
+                pairingFinalCheck(true)
+              }, pairingState.pollIntervalMs)
+              return
+            }
+            pairingFinish('expired')
+          })
+          .catch(function () {
+            if (pairingState.epoch !== epoch) return
+            pairingState.inFlight = false
+            pairingFinish('expired')
+          })
+      }
+      function pairingTick() {
+        if (pairingState.phase !== 'pending' && pairingState.phase !== 'poll-error') return
+        var remaining = pairingRemainingSeconds()
+        pairingCountdownEl.textContent = '剩余 ' + remaining + ' 秒'
+        if (remaining <= 0 && !pairingState.expiryChecked && !pairingState.inFlight && !pairingState.cancelInFlight) {
+          pairingState.expiryChecked = true
+          pairingClearTimer()
+          pairingFinalCheck(false)
+        }
+      }
+      pairingRequestBtn.addEventListener('click', function () { pairingPrimaryAction() })
+      pairingCancelBtn.addEventListener('click', function () { pairingCancel() })
+      window.setInterval(pairingTick, 500)
       // Whether the server wants a puzzle for this login. Stays false until an
       // answer says otherwise: a failed read must not block a login on a
       // deployment that never turned the switch on.
@@ -500,6 +1024,14 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
             submitBtn.textContent = '登录'
             registerFields.style.display = 'none'
             password.autocomplete = 'current-password'
+          }
+          if (mode === 'login') {
+            pairingDivider.style.display = 'flex'
+            pairingCard.style.display = 'block'
+            pairingRender()
+          } else {
+            pairingDivider.style.display = 'none'
+            pairingCard.style.display = 'none'
           }
           // The two reads race; each one re-applies visibility so whichever
           // lands last still shows the field for the mode we ended up in.

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { createHash, createHmac } from 'node:crypto'
+import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { PassThrough } from 'node:stream'
@@ -3202,5 +3203,218 @@ describe('remote access sessions and devices', () => {
     }))
     const listed = JSON.parse(after.body) as { devices: Array<{ id: string }> }
     expect(listed.devices.map(device => device.id)).toContain(target?.id)
+  })
+})
+
+describe('remote pairing routes', () => {
+  const host = 'dsh.example.com:3080'
+  const password = 'pairing-test-password'
+  const uuid = '11111111-1111-4111-8111-111111111111'
+  const secret = 'p'.repeat(43)
+  const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms) })
+
+  async function adminCookie(routes: WebRoute[], ip: string): Promise<string> {
+    const login = await callEndpoint(routes, '/api/auth/login', { username: 'admin', password }, ip)
+    expect(login.statusCode).toBe(200)
+    return sessionCookieHeader(login)
+  }
+
+  it('declares the applicant routes anonymous and the owner routes required', () => {
+    registerCredentials('admin', password)
+    const { routes } = fakeWebAuthContext('0.0.0.0')
+    expect(findRoute(routes, '/api/auth/pairing/request').auth).toBe('anonymous')
+    expect(findRoute(routes, '/api/auth/pairing/status').auth).toBe('anonymous')
+    expect(findRoute(routes, '/api/auth/pairing/cancel').auth).toBe('anonymous')
+    expect(findRoute(routes, '/api/remote/pairing').auth).toBe('required')
+    expect(findRoute(routes, '/api/remote/pairing/decide').auth).toBe('required')
+  })
+
+  it('rejects malformed, non-JSON, cross-site and unauthenticated calls', async () => {
+    registerCredentials('admin', password)
+    const { routes } = fakeWebAuthContext('0.0.0.0')
+    const ip = '192.0.2.150'
+    const bad = await callRoute(routes, '/api/auth/pairing/request', jsonRequest('POST', { id: 'nope', secret }, { host, ip }))
+    expect(bad.statusCode).toBe(400)
+    expect(bad.cacheControl).toBe('no-store')
+    const plain = await callRoute(routes, '/api/auth/pairing/request', httpRequest({
+      method: 'POST', host, ip, url: '/api/auth/pairing/request', headers: { 'content-type': 'text/plain' },
+    }))
+    expect(plain.statusCode).toBe(415)
+    const cross = await callRoute(routes, '/api/auth/pairing/request', httpRequest({
+      method: 'POST', host, ip, url: '/api/auth/pairing/request',
+      headers: { 'content-type': 'application/json', origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' },
+    }))
+    expect(cross.statusCode).toBe(403)
+    const wrongSecret = await callRoute(routes, '/api/auth/pairing/status', jsonRequest('POST', { id: uuid, secret: 'q'.repeat(43) }, { host, ip }))
+    expect(wrongSecret.statusCode).toBe(200)
+    expect(JSON.parse(wrongSecret.body)).toEqual({ status: 'expired' })
+
+    // Owner routes stay behind the session wall.
+    const list = await callRoute(routes, '/api/remote/pairing', httpRequest({ host, ip, url: '/api/remote/pairing' }))
+    expect(list.statusCode).toBe(401)
+    const decide = await callRoute(routes, '/api/remote/pairing/decide', jsonRequest('POST', { id: uuid, decision: 'allow' }, { host, ip }))
+    expect(decide.statusCode).toBe(401)
+  })
+
+  it('refuses pairing before an administrator exists', async () => {
+    const { routes } = fakeWebAuthContext('0.0.0.0')
+    const res = await callRoute(routes, '/api/auth/pairing/request', jsonRequest('POST', { id: uuid, secret }, { host, ip: '192.0.2.151' }))
+    expect(res.statusCode).toBe(409)
+    expect(JSON.parse(res.body)).toMatchObject({ status: 'unregistered' })
+  })
+
+  it('approves a pairing, logs the applicant in once and replays the same cookies', async () => {
+    registerCredentials('admin', password)
+    const { routes, auth } = fakeWebAuthContext('0.0.0.0')
+    const adminIp = '192.0.2.152'
+    const applicantIp = '192.0.2.153'
+    const admin = await adminCookie(routes, adminIp)
+
+    const createReq = jsonRequest('POST', { id: uuid, secret }, { host, ip: applicantIp })
+    createReq.headers['x-forwarded-for'] = '203.0.113.9'
+    const create = await callRoute(routes, '/api/auth/pairing/request', createReq)
+    expect(create.statusCode).toBe(200)
+    const ticket = JSON.parse(create.body) as { id: string; code: string; sourceIp: string; expiresInMs: number; pollIntervalMs: number }
+    expect(ticket.id).toBe(uuid)
+    expect(ticket.code).toMatch(/^[2-9A-HJ-NP-Z]{8}$/u)
+    expect(ticket.sourceIp).toBe(applicantIp)
+    expect(ticket.pollIntervalMs).toBe(2000)
+    expect(create.body).not.toContain(secret)
+
+    const list = await callRoute(routes, '/api/remote/pairing', httpRequest({ host, ip: adminIp, cookie: admin, url: '/api/remote/pairing' }))
+    expect(list.statusCode).toBe(200)
+    const listed = JSON.parse(list.body) as { requests: Array<{ id: string; code: string; sourceIp: string }>; pollIntervalMs: number }
+    expect(listed.pollIntervalMs).toBe(2000)
+    expect(listed.requests).toEqual([{ id: uuid, code: ticket.code, sourceIp: applicantIp, expiresInMs: expect.any(Number) }])
+    expect(list.body).not.toContain(secret)
+
+    const badDecide = await callRoute(routes, '/api/remote/pairing/decide', jsonRequest('POST', { id: uuid, decision: 'maybe' }, { host, ip: adminIp, cookie: admin }))
+    expect(badDecide.statusCode).toBe(400)
+
+    const decide = await callRoute(routes, '/api/remote/pairing/decide', jsonRequest('POST', { id: uuid, decision: 'allow' }, { host, ip: adminIp, cookie: admin }))
+    expect(decide.statusCode).toBe(200)
+    expect(JSON.parse(decide.body)).toEqual({ result: 'approved' })
+    const secondDecide = await callRoute(routes, '/api/remote/pairing/decide', jsonRequest('POST', { id: uuid, decision: 'deny' }, { host, ip: adminIp, cookie: admin }))
+    expect(JSON.parse(secondDecide.body)).toEqual({ result: 'approved' })
+    const afterDecision = await callRoute(routes, '/api/remote/pairing', httpRequest({ host, ip: adminIp, cookie: admin, url: '/api/remote/pairing' }))
+    expect((JSON.parse(afterDecision.body) as { requests: unknown[] }).requests).toEqual([])
+
+    // A poll inside the interval is throttled; the next one collects the cookies.
+    const early = await callRoute(routes, '/api/auth/pairing/status', jsonRequest('POST', { id: uuid, secret }, { host, ip: applicantIp }))
+    expect(early.statusCode).toBe(429)
+    await sleep(2100)
+    const pollReq = jsonRequest('POST', { id: uuid, secret }, { host, ip: applicantIp })
+    pollReq.headers['user-agent'] = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
+    const poll = await callRoute(routes, '/api/auth/pairing/status', pollReq)
+    expect(poll.statusCode).toBe(200)
+    expect(JSON.parse(poll.body)).toEqual({ status: 'completed' })
+    const applicantCookie = sessionCookieHeader(poll)
+    expect(auth.authenticate(httpRequest({ host, ip: applicantIp, cookie: applicantCookie }))).toBe(true)
+
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({ host, ip: adminIp, cookie: admin, url: '/api/remote/access' }))
+    const devices = JSON.parse(access.body) as { devices: Array<{ browser?: string; platform?: string; current: boolean }> }
+    expect(devices.devices).toHaveLength(2)
+    expect(devices.devices.some(device => device.browser === 'Chrome' && device.platform === 'Linux' && !device.current)).toBe(true)
+
+    // Replaying the approved ticket after the interval returns the same cookie
+    // without creating another session.
+    await sleep(2100)
+    const replayReq = jsonRequest('POST', { id: uuid, secret }, { host, ip: applicantIp })
+    replayReq.headers['user-agent'] = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
+    const replay = await callRoute(routes, '/api/auth/pairing/status', replayReq)
+    expect(replay.statusCode).toBe(200)
+    expect(JSON.parse(replay.body)).toEqual({ status: 'completed' })
+    expect(sessionCookieHeader(replay)).toBe(applicantCookie)
+    const afterReplay = await callRoute(routes, '/api/remote/access', httpRequest({ host, ip: adminIp, cookie: admin, url: '/api/remote/access' }))
+    expect((JSON.parse(afterReplay.body) as { devices: unknown[] }).devices).toHaveLength(2)
+  })
+
+  it('drops an approved pairing when the signing secret rotates', async () => {
+    registerCredentials('admin', 'pairing-rotate-old')
+    const { routes } = fakeWebAuthContext('0.0.0.0')
+    const adminIp = '192.0.2.156'
+    const applicantIp = '192.0.2.157'
+    const login = await callEndpoint(routes, '/api/auth/login', { username: 'admin', password: 'pairing-rotate-old' }, adminIp)
+    expect(login.statusCode).toBe(200)
+    const admin = sessionCookieHeader(login)
+
+    const create = await callRoute(routes, '/api/auth/pairing/request', jsonRequest('POST', { id: uuid, secret }, { host, ip: applicantIp }))
+    expect(create.statusCode).toBe(200)
+    const allow = await callRoute(routes, '/api/remote/pairing/decide', jsonRequest('POST', { id: uuid, decision: 'allow' }, { host, ip: adminIp, cookie: admin }))
+    expect(JSON.parse(allow.body)).toEqual({ result: 'approved' })
+
+    // External `auth-reset`: the signing secret changes while the approved
+    // request is still waiting for its first collection poll.
+    changePassword('pairing-rotate-old', 'pairing-rotate-new')
+    await sleep(2100)
+    const status = await callRoute(routes, '/api/auth/pairing/status', jsonRequest('POST', { id: uuid, secret }, { host, ip: applicantIp }))
+    expect(status.statusCode).toBe(200)
+    expect(JSON.parse(status.body)).toEqual({ status: 'expired' })
+    expect(status.setCookies ?? []).toEqual([])
+
+    const relogin = await callEndpoint(routes, '/api/auth/login', { username: 'admin', password: 'pairing-rotate-new' }, adminIp)
+    expect(relogin.statusCode).toBe(200)
+    const list = await callRoute(routes, '/api/remote/pairing', httpRequest({ host, ip: adminIp, cookie: sessionCookieHeader(relogin), url: '/api/remote/pairing' }))
+    expect((JSON.parse(list.body) as { requests: unknown[] }).requests).toEqual([])
+  })
+
+  it('answers oversized and non-object pairing bodies over a real HTTP socket', async () => {
+    registerCredentials('admin', password)
+    const { routes } = fakeWebAuthContext('0.0.0.0')
+    const route = findRoute(routes, '/api/auth/pairing/request')
+    const server = createServer((req, res) => { void route.handler(req, res) })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+    try {
+      const address = server.address()
+      if (typeof address !== 'object' || address === null) throw new Error('server address unavailable')
+      const url = `http://127.0.0.1:${address.port}/api/auth/pairing/request`
+      const oversized = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: uuid, secret, pad: 'x'.repeat(8192) }),
+      })
+      expect(oversized.status).toBe(413)
+      expect(await oversized.json()).toEqual({ status: 'invalid' })
+      const nil = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: 'null',
+      })
+      expect(nil.status).toBe(400)
+      expect(await nil.json()).toEqual({ status: 'invalid' })
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => resolve()) })
+    }
+  })
+
+  it('denies and cancels without issuing sessions', async () => {
+    registerCredentials('admin', password)
+    const { routes } = fakeWebAuthContext('0.0.0.0')
+    const adminIp = '192.0.2.154'
+    const applicantIp = '192.0.2.155'
+    const admin = await adminCookie(routes, adminIp)
+
+    const create = await callRoute(routes, '/api/auth/pairing/request', jsonRequest('POST', { id: uuid, secret }, { host, ip: applicantIp }))
+    expect(create.statusCode).toBe(200)
+    const deny = await callRoute(routes, '/api/remote/pairing/decide', jsonRequest('POST', { id: uuid, decision: 'deny' }, { host, ip: adminIp, cookie: admin }))
+    expect(JSON.parse(deny.body)).toEqual({ result: 'denied' })
+    await sleep(2100)
+    const denied = await callRoute(routes, '/api/auth/pairing/status', jsonRequest('POST', { id: uuid, secret }, { host, ip: applicantIp }))
+    expect(denied.statusCode).toBe(200)
+    expect(JSON.parse(denied.body)).toEqual({ status: 'denied' })
+    expect(denied.setCookies ?? []).toEqual([])
+
+    // A different ticket can be cancelled by its applicant before approval.
+    await sleep(1100)
+    const uuid2 = '11111111-1111-4111-8111-111111111112'
+    const second = await callRoute(routes, '/api/auth/pairing/request', jsonRequest('POST', { id: uuid2, secret }, { host, ip: applicantIp }))
+    expect(second.statusCode).toBe(200)
+    const cancelled = await callRoute(routes, '/api/auth/pairing/cancel', jsonRequest('POST', { id: uuid2, secret }, { host, ip: applicantIp }))
+    expect(cancelled.statusCode).toBe(200)
+    expect(JSON.parse(cancelled.body)).toEqual({ status: 'cancelled' })
+    const decideCancelled = await callRoute(routes, '/api/remote/pairing/decide', jsonRequest('POST', { id: uuid2, decision: 'allow' }, { host, ip: adminIp, cookie: admin }))
+    expect(JSON.parse(decideCancelled.body)).toEqual({ result: 'unavailable' })
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({ host, ip: adminIp, cookie: admin, url: '/api/remote/access' }))
+    expect((JSON.parse(access.body) as { devices: unknown[] }).devices).toHaveLength(1)
   })
 })

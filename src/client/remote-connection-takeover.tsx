@@ -48,7 +48,7 @@ export function RemoteConnectionTakeover({ onUnlock }: RemoteConnectionTakeoverP
           远程功能已被「远程&amp;认证」插件接管
         </h2>
         <p className="dsh-wsa-rc-takeover-copy">
-          官方「远程连接」入口已在此实例停用；访问地址、一次性二维码/登录链接与设备管理已由「远程&amp;认证」插件提供，请前往「远程&amp;认证 → 远程访问」使用。官方配对申请暂未迁移。
+          官方「远程连接」入口已在此实例停用；访问地址、一次性二维码/登录链接、设备配对与设备管理已由「远程&amp;认证」插件提供，请前往「远程&amp;认证 → 远程访问」使用。
         </p>
         <p className="dsh-wsa-rc-takeover-note">
           此入口默认仅保留说明；需要查看官方界面时可临时解锁，刷新页面或重新进入设置后恢复接管。

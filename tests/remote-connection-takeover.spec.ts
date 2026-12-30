@@ -104,6 +104,7 @@ describe('registerRemoteConnectionTakeover', () => {
     const text = collectText(tree)
     expect(text).toContain('远程功能已被「远程&认证」插件接管')
     expect(text).toContain('已由「远程&认证」插件提供')
+    expect(text).toContain('设备配对')
     expect(text).not.toContain('本插件')
     expect(text).toContain('刷新页面或重新进入设置后恢复接管')
 

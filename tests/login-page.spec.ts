@@ -160,3 +160,93 @@ describe('login page one-time invitation', () => {
     expect(LOGIN_PAGE_HTML).toContain("setError((data && data.error) || '一次性登录邀请无效或已过期，请重新生成。')")
   })
 })
+
+describe('login page device pairing', () => {
+  it('ships the pairing card and shows it only for login mode', () => {
+    expect(LOGIN_PAGE_HTML).toContain('id="pairing-card"')
+    expect(LOGIN_PAGE_HTML).toContain('id="pairing-code"')
+    expect(LOGIN_PAGE_HTML).toContain('id="pairing-request"')
+    expect(LOGIN_PAGE_HTML).toContain('id="pairing-cancel"')
+    expect(LOGIN_PAGE_HTML).toContain("pairingCard.style.display = 'block'")
+    expect(LOGIN_PAGE_HTML).toContain("pairingCard.style.display = 'none'")
+    // Only confirmed in login mode after /api/auth/status saw an admin.
+    expect(LOGIN_PAGE_HTML).toContain("if (mode === 'login') {")
+  })
+
+  it('generates the request id and secret locally and posts them as same-origin JSON', () => {
+    expect(LOGIN_PAGE_HTML).toContain('pairingNewCredential()')
+    expect(LOGIN_PAGE_HTML).toContain('window.crypto.getRandomValues(bytes)')
+    expect(LOGIN_PAGE_HTML).toContain("pairingPost('/api/auth/pairing/request'")
+    expect(LOGIN_PAGE_HTML).toContain("pairingPost('/api/auth/pairing/status'")
+    expect(LOGIN_PAGE_HTML).toContain("pairingPost('/api/auth/pairing/cancel'")
+    expect(LOGIN_PAGE_HTML).toContain('JSON.stringify(payload)')
+    expect(LOGIN_PAGE_HTML).toContain("{ id: pairingState.id, secret: pairingState.secret }")
+  })
+
+  it('never stores pairing credentials in a URL or persistent storage', () => {
+    expect(LOGIN_PAGE_HTML).not.toContain('localStorage')
+    expect(LOGIN_PAGE_HTML).not.toContain('sessionStorage')
+    expect(LOGIN_PAGE_HTML).not.toContain('#pairing')
+    // The code is displayed split into two groups, exactly like the owner side.
+    expect(LOGIN_PAGE_HTML).toContain("code.slice(0, 4) + ' ' + code.slice(4)")
+  })
+
+  it('renders the countdown, error and terminal states', () => {
+    expect(LOGIN_PAGE_HTML).toContain('id="pairing-countdown"')
+    expect(LOGIN_PAGE_HTML).toContain('role="timer" aria-live="off"')
+    expect(LOGIN_PAGE_HTML).toContain("'等待管理员批准'")
+    expect(LOGIN_PAGE_HTML).toContain("'剩余 ' + pairingRemainingSeconds() + ' 秒'")
+    expect(LOGIN_PAGE_HTML).toContain("'已批准，正在进入…'")
+    expect(LOGIN_PAGE_HTML).toContain("'配对申请已被拒绝。'")
+    expect(LOGIN_PAGE_HTML).toContain("'已取消配对申请。'")
+    expect(LOGIN_PAGE_HTML).toContain("'配对申请已过期，请重新申请。'")
+    expect(LOGIN_PAGE_HTML).toContain("'重试查询'")
+    expect(LOGIN_PAGE_HTML).toContain("'重新申请'")
+    expect(LOGIN_PAGE_HTML).toContain("'取消申请'")
+  })
+
+  it('navigates into the app only after the server reports completion', () => {
+    expect(LOGIN_PAGE_HTML).toContain("data.status === 'completed'")
+    expect(LOGIN_PAGE_HTML).toContain("window.location.href = '/'")
+    // No client-side redirect on pending/denied/cancelled/expired.
+    expect(LOGIN_PAGE_HTML).toContain("data.status === 'denied' || data.status === 'cancelled' || data.status === 'expired'")
+  })
+
+  it('handles slow-down, transient status failures and expiry checks', () => {
+    expect(LOGIN_PAGE_HTML).toContain('result.status === 429')
+    expect(LOGIN_PAGE_HTML).toContain('pairingTransientFailure')
+    expect(LOGIN_PAGE_HTML).toContain('pairingFinalCheck')
+    expect(LOGIN_PAGE_HTML).toContain('pairingTick')
+    // Replaying the request after an unknown outcome reuses the same credential.
+    expect(LOGIN_PAGE_HTML).toContain("state.id !== '' ? '重试申请'")
+  })
+
+  it('bounds every pairing request with a timeout and aborts on cancel', () => {
+    expect(LOGIN_PAGE_HTML).toContain('PAIRING_HTTP_TIMEOUT_MS = 10000')
+    expect(LOGIN_PAGE_HTML).toContain('new window.AbortController()')
+    expect(LOGIN_PAGE_HTML).toContain('request.controller.abort()')
+    expect(LOGIN_PAGE_HTML).toContain('pairingAbortActive()')
+    expect(LOGIN_PAGE_HTML).toContain('pairingState.epoch !== epoch')
+    expect(LOGIN_PAGE_HTML).toContain("options.signal = request.controller.signal")
+  })
+
+  it('clears the countdown whenever pairing leaves a live state', () => {
+    // Every render resets the countdown first; only pending/poll-error set it.
+    expect(LOGIN_PAGE_HTML).toContain("pairingCountdownEl.textContent = ''")
+    expect(LOGIN_PAGE_HTML).toContain("pairingCountdownEl.textContent = '剩余 ' + pairingRemainingSeconds() + ' 秒'")
+    // Terminal branches never write a countdown value.
+    for (const terminal of ["'配对申请已被拒绝。'", "'已取消配对申请。'", "'配对申请已过期，请重新申请。'"]) {
+      expect(LOGIN_PAGE_HTML).toContain(terminal)
+    }
+  })
+
+  it('lets the user cancel a hung creation or a pending request', () => {
+    // Cancel is accepted while a creation is still in flight, after an
+    // uncertain creation failed, and during a pending poll.
+    expect(LOGIN_PAGE_HTML).toContain("phase !== 'pending' && phase !== 'poll-error' && phase !== 'error' && phase !== 'requesting'")
+    expect(LOGIN_PAGE_HTML).toContain("var wasUncertain = phase === 'error' || phase === 'requesting'")
+    // The error state with retained credentials still shows the cancel button.
+    expect(LOGIN_PAGE_HTML).toContain("if (state.id !== '') {")
+    expect(LOGIN_PAGE_HTML).toContain("pairingCancelBtn.style.display = ''")
+  })
+})

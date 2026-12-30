@@ -33,8 +33,20 @@ interface InviteState {
   expiresAt: number
 }
 
+interface PairingRequest {
+  id: string
+  code: string
+  sourceIp: string | null
+  expiresInMs: number
+}
+
+interface PairingState {
+  requests: PairingRequest[]
+  fetchedAt: number
+}
+
 interface AccessNoticeState {
-  area: 'address' | 'invite' | 'devices'
+  area: 'address' | 'invite' | 'pairing' | 'devices'
   kind: 'success' | 'error' | 'info'
   text: string
 }
@@ -46,6 +58,7 @@ interface Props {
 }
 
 const ACCESS_POLL_MS = 5000
+const PAIRING_POLL_MS = 2000
 const REQUEST_TIMEOUT_MS = 15000
 const NOTICE_MS = 6000
 
@@ -77,6 +90,29 @@ function deviceLabel(device: RemoteDevice): string {
   if (browser !== '') return browser
   if (platform !== '') return platform
   return '未知设备'
+}
+
+/** Display a pairing code in two groups, matching the login page. */
+function formatPairingCode(code: string): string {
+  return code.length === 8 ? `${code.slice(0, 4)} ${code.slice(4)}` : code
+}
+
+/** Keep only well-formed pairing rows from a server answer. */
+function pairingRequestsOf(raw: unknown): PairingRequest[] {
+  if (!Array.isArray(raw)) return []
+  const rows: PairingRequest[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'object' || entry === null) continue
+    const value = entry as Record<string, unknown>
+    if (typeof value.id !== 'string' || typeof value.code !== 'string' || typeof value.expiresInMs !== 'number') continue
+    rows.push({
+      id: value.id,
+      code: value.code,
+      sourceIp: typeof value.sourceIp === 'string' ? value.sourceIp : null,
+      expiresInMs: Math.max(0, value.expiresInMs),
+    })
+  }
+  return rows
 }
 
 /** Normalize an absolute HTTP(S) root to a trailing-slash URL. */
@@ -174,6 +210,10 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
   const [invite, setInvite] = useState<InviteState | undefined>(undefined)
   const [now, setNow] = useState(() => Date.now())
   const [notice, setNotice] = useState<AccessNoticeState | undefined>(undefined)
+  const [pairing, setPairing] = useState<PairingState | undefined>(undefined)
+  const [pairingError, setPairingError] = useState<string | undefined>(undefined)
+  const [pairingReload, setPairingReload] = useState(0)
+  const [pairingBusy, setPairingBusy] = useState<string | undefined>(undefined)
   const [confirmingDevice, setConfirmingDevice] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState<'invite' | 'cancel' | 'revoke' | null>(null)
   const noticeTimer = useRef<number | undefined>(undefined)
@@ -243,18 +283,79 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
   }, [active, reloadToken])
 
   useEffect(() => {
-    if (invite === undefined) return
+    if (!active) return
     setNow(Date.now())
     const interval = window.setInterval(() => setNow(Date.now()), 500)
+    return () => { window.clearInterval(interval) }
+  }, [active])
+
+  useEffect(() => {
+    if (invite === undefined) return
     const timeout = window.setTimeout(() => {
       setInvite(current => current === invite ? undefined : current)
       showNotice({ area: 'invite', kind: 'info', text: '一次性登录邀请已过期，请重新生成。' })
     }, Math.max(0, invite.expiresAt - Date.now()))
-    return () => {
-      window.clearInterval(interval)
-      window.clearTimeout(timeout)
-    }
+    return () => { window.clearTimeout(timeout) }
   }, [invite, showNotice])
+
+  useEffect(() => {
+    if (!active) return
+    let cancelled = false
+    let inFlight = false
+    let current: AbortController | undefined
+    let timer: number | undefined
+    const schedule = (delay: number): void => {
+      if (cancelled) return
+      if (timer !== undefined) window.clearTimeout(timer)
+      timer = window.setTimeout(() => { void load() }, Math.max(1000, delay))
+    }
+    async function load(): Promise<void> {
+      if (inFlight || cancelled) return
+      inFlight = true
+      const controller = new AbortController()
+      current = controller
+      const timeout = window.setTimeout(() => { controller.abort() }, REQUEST_TIMEOUT_MS)
+      try {
+        const res = await fetch('/api/remote/pairing', { cache: 'no-store', signal: controller.signal })
+        if (cancelled) return
+        if (res.status === 401) {
+          setPairing(undefined)
+          setPairingError('登录状态已失效，请重新登录。')
+          schedule(PAIRING_POLL_MS)
+          return
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const body = await res.json() as { requests?: unknown; pollIntervalMs?: unknown }
+        if (cancelled) return
+        setPairing({ requests: pairingRequestsOf(body.requests), fetchedAt: Date.now() })
+        setPairingError(undefined)
+        schedule(
+          typeof body.pollIntervalMs === 'number' && Number.isFinite(body.pollIntervalMs) && body.pollIntervalMs >= 1000
+            ? body.pollIntervalMs
+            : PAIRING_POLL_MS,
+        )
+      } catch (error) {
+        if (cancelled) return
+        setPairing(undefined)
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          setPairingError('读取配对申请超时，请重试。')
+        } else {
+          setPairingError('无法读取配对申请，请重试。')
+        }
+        schedule(PAIRING_POLL_MS)
+      } finally {
+        window.clearTimeout(timeout)
+        if (current === controller) current = undefined
+        inFlight = false
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+      current?.abort()
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [active, pairingReload])
 
   const base = normalizeBase(data?.publicUrl ?? '') ?? baseFromLocation()
   const usableBase = base !== undefined && !isUnusableHost(base.hostname)
@@ -269,6 +370,61 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
     setLoadError(undefined)
     setReloadToken(value => value + 1)
   }, [])
+
+  const reloadPairing = useCallback(() => {
+    setPairingError(undefined)
+    setPairingReload(value => value + 1)
+  }, [])
+
+  const pairingRemainingMs = (request: PairingRequest): number => {
+    if (pairing === undefined) return 0
+    return Math.max(0, request.expiresInMs - (now - pairing.fetchedAt))
+  }
+
+  const decidePairing = useCallback(async (request: PairingRequest, decision: 'allow' | 'deny'): Promise<void> => {
+    if (pairingBusy !== undefined || busy !== null) return
+    setPairingBusy(request.id)
+    showNotice(undefined)
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => { controller.abort() }, REQUEST_TIMEOUT_MS)
+    try {
+      const res = await fetch('/api/remote/pairing/decide', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: request.id, decision }),
+        signal: controller.signal,
+      })
+      const body = await res.json().catch(() => ({})) as { result?: unknown; error?: unknown }
+      if (!res.ok || typeof body.result !== 'string') {
+        showNotice({
+          area: 'pairing',
+          kind: 'error',
+          text: typeof body.error === 'string' ? body.error : '无法确认审批结果，请刷新列表后再试。',
+        })
+        setPairingReload(value => value + 1)
+        return
+      }
+      setPairing(current => current === undefined
+        ? current
+        : { ...current, requests: current.requests.filter(row => row.id !== request.id) })
+      if (body.result === 'approved' || body.result === 'denied') {
+        showNotice({
+          area: 'pairing',
+          kind: body.result === 'approved' ? 'success' : 'info',
+          text: body.result === 'approved' ? '已批准配对申请，正在等待对方浏览器登录。' : '已拒绝配对申请。',
+        })
+      } else {
+        showNotice({ area: 'pairing', kind: 'info', text: '该申请已失效或不在待审批状态。' })
+      }
+      setPairingReload(value => value + 1)
+    } catch {
+      showNotice({ area: 'pairing', kind: 'error', text: '无法确认审批结果，请刷新列表后再试。' })
+      setPairingReload(value => value + 1)
+    } finally {
+      window.clearTimeout(timeout)
+      setPairingBusy(undefined)
+    }
+  }, [busy, pairingBusy, showNotice])
 
   const generateInvite = useCallback(async () => {
     if (busy !== null || !usableBase || base === undefined || registrationPending) return
@@ -509,6 +665,85 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
                 )}
                 {notice?.area === 'invite' && <Notice notice={notice} />}
               </div>
+            </div>
+          </section>
+
+          <section className="dsh-wsa-group">
+            <div className="dsh-wsa-group-head">
+              <h2 className="dsh-wsa-group-title">配对申请</h2>
+              <button type="button" className="dsh-wsa-btn dsh-wsa-btn--subtle dsh-wsa-btn--sm" onClick={reloadPairing}>
+                刷新
+              </button>
+            </div>
+            {notice?.area === 'pairing' && <Notice notice={notice} />}
+            <div className="dsh-wsa-list">
+              <div className="dsh-wsa-row-stack">
+                <div className="dsh-wsa-row-main">
+                  <div className="dsh-wsa-row-body">
+                    <div className="dsh-wsa-row-label">待审批的配对申请</div>
+                    <p className="dsh-wsa-row-desc">
+                      在另一台设备的登录页点击「申请设备配对」，核对两端显示相同的配对码后再批准；配对申请 5 分钟内有效，批准后该浏览器会直接登录。
+                    </p>
+                    {registrationPending && (
+                      <p className="dsh-wsa-row-hint">尚未设置管理员账号，无法处理配对申请。</p>
+                    )}
+                    {pairingError !== undefined && (
+                      <div className="dsh-wsa-notice dsh-wsa-notice--error" role="alert">
+                        <span>{pairingError}</span>
+                        <button type="button" className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm" onClick={reloadPairing}>
+                          重试
+                        </button>
+                      </div>
+                    )}
+                    {pairing !== undefined && pairing.requests.length > 0 && (
+                      <p className="dsh-wsa-access-warning">
+                        批准后，该浏览器将获得此应用的完整访问权限，也可以批准其他设备。请确认配对码与对方屏幕一致。
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+              {pairing !== undefined && pairing.requests.length === 0 && (
+                <div className="dsh-wsa-row">
+                  <div className="dsh-wsa-row-body">
+                    <div className="dsh-wsa-row-label">当前没有待审批的配对申请</div>
+                    <p className="dsh-wsa-row-desc">另一台设备在登录页发起配对后，这里会显示配对码与来源 IP。</p>
+                  </div>
+                </div>
+              )}
+              {pairing !== undefined && pairing.requests.map(request => (
+                <div key={request.id} className="dsh-wsa-row">
+                  <div className="dsh-wsa-row-body">
+                    <div className="dsh-wsa-device-title">
+                      <code className="dsh-wsa-pairing-code">{formatPairingCode(request.code)}</code>
+                      <span className="dsh-wsa-tag dsh-wsa-tag--current">等待批准</span>
+                    </div>
+                    <p className="dsh-wsa-row-desc">
+                      来源 IP {request.sourceIp ?? '未知'} · 剩余约 {formatRemaining(pairingRemainingMs(request))}
+                    </p>
+                  </div>
+                  <div className="dsh-wsa-row-control">
+                    <span className="dsh-wsa-btn-group">
+                      <button
+                        type="button"
+                        className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
+                        disabled={pairingBusy !== undefined || busy !== null}
+                        onClick={() => { void decidePairing(request, 'deny') }}
+                      >
+                        拒绝
+                      </button>
+                      <button
+                        type="button"
+                        className="dsh-wsa-btn dsh-wsa-btn--primary dsh-wsa-btn--sm"
+                        disabled={pairingBusy !== undefined || busy !== null}
+                        onClick={() => { void decidePairing(request, 'allow') }}
+                      >
+                        {pairingBusy === request.id ? '处理中…' : '批准'}
+                      </button>
+                    </span>
+                  </div>
+                </div>
+              ))}
             </div>
           </section>
 

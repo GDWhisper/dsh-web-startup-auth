@@ -1,6 +1,6 @@
 # 远程访问：可撤销会话、设备管理与一次性登录
 
-> 覆盖：`web-auth` 的会话账本（`dsh_sid` 带会话 ID、服务端撤销、密钥轮换清理、活动 WebSocket 关闭）、一次性登录邀请（二维码/可复制链接、登录页兑换）、`远程访问` 设置子标签及其 API、访问地址判定。官方 `dsh-client-remote-connection` 的入口接管见 `settings-section.md`「官方「远程连接」入口接管」；配对申请（owner 审批）**尚未实现**。
+> 覆盖：`web-auth` 的会话账本（`dsh_sid` 带会话 ID、服务端撤销、密钥轮换清理、活动 WebSocket 关闭）、一次性登录邀请（二维码/可复制链接、登录页兑换）、设备配对申请与管理员审批（P2）、`远程访问` 设置子标签及其 API、访问地址判定。官方 `dsh-client-remote-connection` 的入口接管见 `settings-section.md`「官方「远程连接」入口接管」；剩余官方能力差距见 `official-remote-connection-gaps.md`。
 
 ## 会话账本（P0）
 
@@ -46,13 +46,38 @@
 - 设备列表第 1 行是当前设备（不进确认退出流程），其余设备需两次点击确认；撤销成功显示提示并立即刷新。`currentManaged: false` 时显示旧会话/本机免登录提示。
 - 地址、邀请、设备各自有短时提示（`NOTICE_MS`，错误/成功/信息三种）。
 
-**不是本轮覆盖的**：官方 `dsh-client-remote-connection` 的配对申请与 owner 审批、按浏览器配置指纹合并设备、多语言 UI、启动 token 登录链接（进程级可复用凭据，刻意不复制）。`--public-url` 的主机是否已加入 `--trusted-host` 不由本页校验；配错时另一台设备在打开 `/login` 时会被上游信任围栏拒绝。
+**不是本轮覆盖的**：按浏览器配置指纹合并设备（Device Hub 设备身份融合）、多语言 UI、启动 token 登录链接（进程级可复用凭据，刻意不复制）。完整对照、官方协议参数与补齐顺序见 `official-remote-connection-gaps.md`。`--public-url` 的主机是否已加入 `--trusted-host` 不由本页校验；配错时另一台设备在打开 `/login` 时会被上游信任围栏拒绝。
+
+## 设备配对申请与审批（P2）
+
+`PairingRequestStore`（`src/pairing-store.ts`）是进程内有界、不落盘的配对请求池（插件卸载/重启清空）。未登录浏览器在登录页发起配对并展示 8 位配对码；已登录管理员在「远程访问」核对配对码与来源 IP 后批准或拒绝；批准只记录状态，**真正的会话在申请人自己的状态轮询里签发**（`dsh_sid` + 原生 cookie，统一走 `createSessionCookie` 入账本）。
+
+路由：
+
+| 路由 | 保护 | 行为 |
+|---|---|---|
+| `POST /api/auth/pairing/request` | 匿名（`/api/auth/*`，同源 JSON POST，请求体上限 4 KiB） | 提交 `{ id, secret }`（UUID + 43 字符 base64url 的 secret）；`getUsername()` 为空返回 409 `{status:'unregistered'}`；成功 200 `{id, code, sourceIp, expiresInMs, pollIntervalMs}`（`code` 8 位，不含 secret）；同 `id`/`secret`/authority 重放返回同一票且不续期；冲突/创建限速/池满 429 `{status:'busy'}`；格式错 400 `{status:'invalid'}` |
+| `POST /api/auth/pairing/status` | 同上 | 提交 `{ id, secret }`；返回 `{status}`：`pending`、`denied`、`cancelled`、`expired`（不存在/secret/authority 不符统一）、`slow-down`（429，轮询间隔 2 秒）、`unavailable`（503，签发失败可重试）；`completed` 时 200 + `Set-Cookie`（仅首次投递创建会话，重放返回同一 cookie、不重复入账）；批准后同一票在 TTL 内可重放取回 cookie |
+| `POST /api/auth/pairing/cancel` | 同上 | 申请人取消 pending 或已批准未投递的票；返回 `{status}`；已 completed/denied 在 30 秒保留期内不变（denied/cancelled 终态 30 秒后回收，再查返回 expired） |
+| `GET /api/remote/pairing` | 包装层 + 上游 `auth: 'required'` | 返回 `{ requests: [{id, code, sourceIp, expiresInMs}], pollIntervalMs }`（无 secret、`cache-control: no-store`） |
+| `POST /api/remote/pairing/decide` | 同上 + 同源 JSON POST | `{ id, decision: 'allow'|'deny' }` → `{ result: 'approved'|'denied'|'unavailable' }`；首个决定生效，已完成/已取消/过期返回 `unavailable` |
+
+- **限制与安全**：默认 TTL 5 分钟、池上限 32、创建间隔 1 秒、轮询间隔 2 秒（对齐官方 `pairing.*` 默认值，当前不暴露配置项）；另有**按来源 IP 的保留记录上限 4**（pending/approved/denied/cancelled 全部计入，completed 不计；拒绝/取消不会立即释放该 IP 名额，需等终态 30 秒回收）与**终态保留 30 秒**（denied/cancelled 记录保留 30 秒供申请端读取结果后释放池容量）。`id` 为 UUID，`secret` 43 字符（32 随机字节 base64url），服务端只存 sha256 摘要并用 `timingSafeEqual` 比较；配对码字母表 `23456789ABCDEFGHJKLMNPQRSTUVWXYZ`，只用于人工核对，不能查询/取消/取 cookie。来源 IP 取 `socket.remoteAddress`（IPv4-mapped 折叠为 IPv4），**忽略 `X-Forwarded-For`**。匿名路由走 `/api/auth/*` 的 `publicAuth` 与 `requireJsonPost`（POST + JSON + 同源校验），不套会话门禁；审批路由受 `protect` + 上游 `auth: 'required'` 双重保护。请求体超过 4 KiB 时先读完丢弃再回 413（`connection: close`），不会把响应丢在已销毁的连接上；非对象/格式错误一律 400。**残余风险**：每来源上限把 pending/approved/denied/cancelled 一并计入（completed 不计，避免成功登录阻塞后续配对），因此单 IP「创建→立即取消」循环最多每 30 秒占 4 次创建闸门，无法持续独占；多个来源 IP 仍可各自占用最多 4 个名额在 32 池内制造配对申请层面的拥塞（密码登录与一次性邀请不受影响；5 分钟 TTL 与终态 30 秒回收兜底）。另有两项已知边缘未处理：创建与取消请求乱序时可能留下一个最长 5 分钟的孤儿待审批请求（需管理员拒绝或等过期）；超过 4 KiB 的请求体会先读完丢弃再回 413，匿名慢速超大 body 可占用连接更久（内存有界，未按 `content-length` 提前拒绝）。
+- **密钥轮换**：`/api/auth/pairing/{request,status,cancel}` 入口先调用 `syncSessionSecret()`；`syncSessionSecret()` 检测到指纹变化时除清空账本会话、关闭活动连接、取消一次性邀请外，也会**清空配对池**（含已批准但尚未投递的请求），因此改密/改用户名/`auth-reset` 后旧配对请求不能在新密钥下签发会话。
+- **投递语义**：并发轮询共享一次投递；**投递与取消/过期竞态**由两道检查约束：`stillWanted()` 守卫在 `issuePairingCookies` 的异步原生 cookie 取出前后各检查一次（记录仍存在、状态为 approved、未过期），会话的同步创建放在最后一次守卫之后；若投递已经开始，取消请求会等待这次投递结束并返回 `completed` + 同一 cookie（而不是先显示「已取消」却留下已入账会话）；若取消发生在投递开始前，则记录 cancelled、永不签发。过期跨越投递 await 时守卫返回 false，不创建会话并清除记录。签发失败（返回空或抛异常）保留批准状态可重试，状态端点返回 503 并记录 `pairing_delivery_failed` 警告事件；拒绝/取消/过期从不签发；同一票的 `dsh_sid` 只入账一次。配对与一次性邀请互不影响。
+- **与官方实现的差异**：不复用官方 `/pairing/*` 路由（避免与官方插件冲突）；不接 Device Hub `pending`/设备指纹；不实现官方那套完整超时重试预算、过点 HEAD 查登录恢复；**不接入密码登录的失败计数/全局退避**（`secret` 是 256 位随机值，且已有每源并发上限、池上限与创建/轮询节流；无效 status/cancel 不计入密码锁定，避免匿名端点被用来锁管理员）；比官方更严格处：按来源 IP 配额、终态 30 秒释放、轮换清空配对池、取消等待进行中的投递。审批与登录页使用本插件自身 API 与文案。
+- **登录页**：状态确认 `registered` 且为登录模式后才显示「设备配对」卡片；本地生成 UUID（`randomUUID`，非安全上下文回退 `getRandomValues` 生成 UUID v4）与 43 字符 secret；提交后显示 `XXXX XXXX` 配对码与「剩余 N 秒」倒计时（独立 `role="timer" aria-live="off"` 节点，避免屏幕阅读器反复播报）；每次配对 fetch 都有 **10 秒超时 + AbortController**，并用 `epoch` 丢弃已取消/被替代请求的迟到回调；按 `pollIntervalMs` 轮询（429 等待、网络/5xx 指数退避最多 3 次后显示「重试查询」、取消结果不确定时恢复轮询）；创建/轮询进行中都可点「取消申请」（会中止在途请求；创建结果不确定时按取消处理）；到点做最后一次状态查询；`completed` 后才跳 `/`；拒绝/取消/过期显示对应提示并可重新申请；凭据只在内存，不写 storage、不进 URL。
+- **设置页**：`远程访问` 在一次性登录与设备管理之间新增「配对申请」卡片；进入子标签后立即读取 `/api/remote/pairing`，之后按服务端返回的 `pollIntervalMs`（当前 2 秒）串行调度下一次读取；显示待审批请求的配对码（两段）、来源 IP、剩余约时间与「批准后该浏览器将获得完整访问权限…」警告；批准/拒绝请求带 15 秒超时/中止，成功后本地移除并立即刷新；无请求时显示空态；读取失败显示错误与重试；未设置管理员时提示不可用。
 
 ## 测试与证据
 
 - `tests/session-store.spec.ts`：设备 UA 分类、创建/校验/持久化、过期、撤销、写盘失败时回滚撤销、密钥轮换清理、容量上限、损坏/未知格式文件、无效/过期记录过滤、权限。
 - `tests/login-invite.spec.ts`：单次消费、替换、过期、错误 token 不消费、取消。
+- `tests/pairing-store.spec.ts`：票创建与码格式、幂等重放不续期（含批准后重放不重开审批）、id 冲突、创建限速/池上限/按来源 IP 活跃上限、终态保留窗口释放容量、列表数与首决定生效、拒绝幂等、secret/authority 校验、轮询节流、批准后单次签发与同 cookie 重放（含完成后再 cancel 返回 completed）、并发共享投递、进行中投递遇到取消时等待并返回 completed、投递 await 跨过期时经守卫拒绝签发并清理、签发返回空或抛异常后重试、拒绝/取消/过期不签发、批准后取消、默认限制与清理、只存 secret 摘要且响应不含 secret、来源 IP 规范化、凭据格式校验（含 null/数组/字符串）。
+- `tests/auth.spec.ts`「remote pairing routes」：匿名路由声明与审批路由保护、格式错误/非 JSON/跨站/无会话拒绝、无管理员 409、申请→列表→批准→轮询取 cookie→重放同 cookie 且设备列表新增在线设备、拒绝/取消不签发、外部密钥轮换后已批准配对返回 expired 且不签发、真实 HTTP socket 上 >4 KiB 返回 413 与 `null` JSON 返回 400。
 - `tests/auth.spec.ts`「remote access sessions and devices」：登录产生账本会话并列为当前设备（纯 HTTP 无 WS 时 `online:false`）、登出撤销、撤销另一设备、邀请单次兑换、受保护路由无会话 401、活动 WebSocket 显示 `online:true` 且撤销另一设备时关闭它、非 JSON/跨站 POST 415/403、旧 cookie 不入设备列表、缺失账本记录的 `s` 被拒、改密取消邀请、外部密钥轮换后下一次同步关闭活动 WebSocket 并取消邀请、外部轮换后旧邀请兑换被拒、登出/设备撤销写盘失败返回 500 且保留未持久化撤销的会话。
+- `tests/login-page.spec.ts`「login page device pairing」：静态钉住脚本的配对卡片与登录模式显示、本地生成凭据与三个同源 JSON 端点、不写 URL/storage、`aria-live="off"` 倒计时节点与终态文案、`completed` 后才跳转、429/退避/到期检查、10 秒超时/AbortController/epoch 丢弃迟到回调、进行中/不确定/待审批状态都可取消。注意这些是对内联脚本字符串的静态断言；登录页状态机与审批面板尚无 DOM/VM 或组件级自动化测试，实际行为由下面的真实浏览器 E2E 验证（列为残余测试缺口）。
 - 真实隔离实例（`0.4.0-rc.1`，`--host 0.0.0.0` + LAN IP）：密码登录 → 设置「远程&认证 → 远程访问」显示当前会话在线 → 生成邀请 → 第二个浏览器打开链接登录 → 设备页显示两台在线 → 对第二台执行退出 → 其刷新回到 `/login`；随后用密码重新登录该浏览器；服务重启后当前浏览器与重新登录的会话均继续有效（账本持久化）。
+- 真实隔离实例（同上，修复后最终构建重跑）：未登录浏览器打开 `/` 被带到 `/login`，显示「设备配对」卡片 → 申请后显示配对码 `XXXX XXXX` 与倒计时 → 管理员设置页出现同一配对码、来源 IP 与剩余时间 → 点击「批准」→ 申请端约 2 秒内自动进入 `/`，设备管理新增在线设备（Chrome · Linux）→ 再发申请并「拒绝」→ 申请端显示「配对申请已被拒绝。」、倒计时清空且不产生会话 → 重新申请后「取消」→ 申请端显示「已取消配对申请。」、倒计时清空、管理员列表清空；已登录浏览器访问 `/login` 直接回 `/`；三个浏览器控制台均无报错。
 
-**观察哨**：后续修改 `wrapUpgradeHandler`/`protect`/`isAuthorized` 时保持账本校验在两条闸门共享同一入口；新增会签发 `dsh_sid` 的入口必须走 `createSessionCookie()`（自动入账本），新增会删除凭据的入口必须同步 `syncSessionSecret()`/撤销账本。`qrcode.react` 升级后检查 tsdown 产物体积与二维码渲染。
+**观察哨**：后续修改 `wrapUpgradeHandler`/`protect`/`isAuthorized` 时保持账本校验在两条闸门共享同一入口；新增会签发 `dsh_sid` 的入口必须走 `createSessionCookie()`（自动入账本），新增会删除凭据的入口必须同步 `syncSessionSecret()`/撤销账本；新增匿名配对/邀请路由必须保持同源 JSON + 请求体上限，状态端点不得泄露他人 secret/会话。改配对流程后复核：登录页错误信息不泄露 secret、配对码不能在 `status`/`cancel` 中替代 secret、审批列表不含 secret、批准重放不重复入账、取消/拒绝/过期不签发。`qrcode.react` 升级后检查 tsdown 产物体积与二维码渲染。

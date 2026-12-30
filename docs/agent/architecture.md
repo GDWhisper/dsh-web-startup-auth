@@ -27,12 +27,13 @@
 | `src/credential-store.ts` | 凭据持久化：scrypt 散列、`normalizeUsername`（剥 C0+DEL）/ `registerCredentials` / `validateCredentials` / `updateCredentials`（单次写+轮换）/ `resetPassword` / `changePassword` / `changeUsername` / `getUsername` / `signSession` / `verifySession` / `hasCredentials`；开关类配置 `requireLoopbackLogin` / `sessionMaxAgeDays` / `slideVerification`；`DSH_WEB_AUTH_FILE` 覆盖 |
 | `src/session-store.ts` | 可撤销会话账本（`SessionLedger`）：`dsh_sid` 的随机会话 ID 只存 cookie，账本保存 `sha256(id)`、设备标签（UA 解析）、创建/到期时间；权限 0600、原子写、过期/上限裁剪、`secretFingerprint` 轮换清理；`revoke`/`revokeAll`、`validate`、`list` |
 | `src/login-invite.ts` | 一次性登录邀请（`LoginInviteStore`）：单活动邀请、默认 2 分钟、32 字节随机 token、仅存摘要、`timingSafeEqual`、单次消费、创建即替换、`cancel` |
+| `src/pairing-store.ts` | 设备配对请求池（`PairingRequestStore`）：进程内有界（默认 TTL 5 分钟、上限 32、创建间隔 1 秒、轮询间隔 2 秒、每来源 IP 活跃上限 4、denied/cancelled 终态保留 30 秒后释放）、只存 secret 摘要、8 位核对码（`XXXX XXXX` 显示）、幂等重放、首决定生效、批准后单次签发并保留同 cookie 重放、签发前 `stillWanted()` 守卫（取消/过期不可签发）、进行中投递遇取消等待并返回 completed、失败可重试、拒绝/取消/过期不签发；来源 IP 规范化忽略转发头；密钥轮换由 `auth.ts` 的 `syncSessionSecret()` 清空本池 |
 | `src/slider/` | 滑块拼图验证（默认关闭、装饰性，见 `human-verification.md`）：`index.ts` 编排（`auth.ts` 只 import 它）、`challenge.ts` 领域（几何/容差/路径/剪影抽签——真缺口五种形状随机/假缺口生成，答案线上只走坐标点）、`render.ts` 表现（程序化背景 + 缺口 + 形状不同的假缺口 + 拼图块 → SVG） |
 | `src/challenge-store.ts` | 一次性挑战表（工厂；TTL/上限/取即删），滑块签发与校验共用 |
 | `src/session-limits.ts` | 会话有效期档位常量（`SESSION_MAX_AGE_CHOICES` / `DEFAULT_SESSION_MAX_AGE_DAYS` / `isValidSessionMaxAgeDays`）——node 半与 browser 半共享，必须保持零依赖 |
-| `src/login-page.ts` | 自包含登录/注册页 HTML（黑白蓝风格 + brand wordmark SVG + 人机验证控件）；读取 `#invite=`（结果确定前保留在地址栏，hash-only 导航自动刷新），非已登录管理员时调用 `/api/auth/invite/redeem`，失败保留密码登录表单 |
+| `src/login-page.ts` | 自包含登录/注册页 HTML（黑白蓝风格 + brand wordmark SVG + 人机验证控件）；读取 `#invite=`（结果确定前保留在地址栏，hash-only 导航自动刷新），非已登录管理员时调用 `/api/auth/invite/redeem`，失败保留密码登录表单；另有设备配对卡片（本地生成 UUID+43 字符 secret、申请/轮询/取消、配对码与倒计时、`completed` 后才跳 `/`），仅在登录模式且管理员已注册时显示 |
 | `src/client/dsh-upgrade-card.tsx` / `src/client/dsh-upgrade-store.ts` | 「DSH 升级」卡片与 client store：模块顶层预取、10min TTL/共享 in-flight、确认/apply、恢复轮询与自动刷新、终态横幅与 ack（见 `settings-section.md`） |
-| `src/client/remote-access-panel.tsx` | 「远程访问」子标签：访问地址与可达性/HTTP 提示、一次性二维码/链接（`qrcode.react`）、设备列表与两次确认退登、每 5 秒活动轮询（见 `remote-access.md`） |
+| `src/client/remote-access-panel.tsx` | 「远程访问」子标签：访问地址与可达性/HTTP 提示、一次性二维码/链接（`qrcode.react`）、配对申请卡片（进入子标签立即读取并按服务端 `pollIntervalMs` 串行轮询，显示配对码/来源 IP/剩余时间，批准/拒绝，见 `remote-access.md`）、设备列表与两次确认退登、每 5 秒活动轮询 |
 | `src/client/remote-connection-slot.ts` / `remote-connection-takeover.tsx` | 官方「远程连接」入口接管：content 槽 priority -1 替换、extensions 槽以 `id: 'devices'` priority -1 遮蔽官方设备管理项；接管页提供临时「解锁」（解除两项接管、由不可见 sentinel 在离开设置后恢复）（见 `settings-section.md`） |
 | `src/client/index.tsx` | **前端插件**：向设置面板 `settings.section` 注册「远程&认证」标签页（账号与安全、远程访问、更新与服务、日志四个子标签；退出登录 + 修改用户名 + 修改密码 + 会话有效期 + 人机验证开关 + 远程访问面板 + 插件升级卡片 + DSH 本体升级卡片 + 服务控制/日志卡片 + 页底插件信息卡），打包为 `lib/client.js` |
 | `tsdown.config.ts` | 前端插件打包配置（`window.__ModuleLoader__.load` 格式、external 列表） |
