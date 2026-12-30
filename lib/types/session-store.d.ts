@@ -9,8 +9,10 @@
  * is therefore revocable per device.
  *
  * A cookie with no id is a legacy session from before the ledger existed and
- * remains accepted until its own signed expiry. Legacy sessions are not
- * listed and cannot be revoked individually.
+ * remains accepted until its own signed expiry. Legacy sessions enter this
+ * ledger only through the controlled adoption paths in `auth.ts`; a row marked
+ * `deferred` is a WebSocket handshake placeholder whose cookie has not reached
+ * the browser yet and is pruned on the next activation.
  *
  * The file is a sibling of the credential file (`web-auth-sessions.json` by
  * default), written atomically with mode 0600. Loading a damaged file yields
@@ -22,6 +24,13 @@ export interface SessionDevice {
     browser?: string;
     platform?: string;
 }
+/**
+ * How a session entered the ledger when it was not a normal password/invite/
+ * pairing login. Legacy sessions replaced an old `{u,e}` cookie; loopback
+ * sessions were adopted for an implicitly trusted local browser and remain
+ * passive while loopback trust is active.
+ */
+export type SessionOrigin = 'legacy' | 'loopback';
 /** One device-bound login session. */
 export interface SessionRecord {
     /** SHA-256 digest of the raw cookie session id. */
@@ -31,6 +40,12 @@ export interface SessionRecord {
     expiresAt: number;
     browser?: string;
     platform?: string;
+    origin?: SessionOrigin;
+    /**
+     * True while an adopted session only exists because a WebSocket handshake
+     * was tracked; its cookie has not been delivered to the browser yet.
+     */
+    deferred?: boolean;
 }
 /** Options for {@link SessionLedger}. */
 export interface SessionLedgerOptions {
@@ -98,6 +113,8 @@ export declare class SessionLedger {
         expiresAt: number;
         browser?: string;
         platform?: string;
+        origin?: SessionOrigin;
+        deferred?: boolean;
     }): {
         sessionId: string;
         record: SessionRecord;
@@ -108,6 +125,20 @@ export declare class SessionLedger {
      * @returns a copy of the live record, or undefined when unknown/expired.
      */
     validate(sessionId: string): SessionRecord | undefined;
+    /**
+     * Mark a deferred session as delivered (its cookie has reached the browser)
+     * and persist the change. Used when the access panel reuses a session first
+     * created during a WebSocket handshake.
+     * @param id - stored record id.
+     * @returns true when a deferred record was updated.
+     */
+    markDelivered(id: string): boolean;
+    /**
+     * Read one live record by its stored id.
+     * @param id - stored record id (SHA-256 digest).
+     * @returns a copy of the record, or undefined when absent or expired.
+     */
+    get(id: string): SessionRecord | undefined;
     /**
      * List live records, newest first. Expired entries are pruned and persisted
      * when removal occurs.

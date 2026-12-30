@@ -30,6 +30,7 @@ import {
   internals,
 } from '../src/credential-store.ts'
 import { internals as sliderInternals } from '../src/slider/index.ts'
+import { secretFingerprint } from '../src/session-store.ts'
 import { MAX_ANSWER_Y, TOLERANCE } from '../src/slider/challenge.ts'
 
 let authFile: string
@@ -224,6 +225,11 @@ function jsonRequest(method: string, body: unknown, opts: { ip?: string; host?: 
   })
   req.end(Buffer.from(JSON.stringify(body), 'utf8'))
   return req as unknown as IncomingMessage
+}
+
+/** Register an upgrade route (wrapped by web-auth) for socket-tracking tests. */
+function makeUpgradeRoute(webServer: { registerUpgrade: (route: { path: string; handler: () => void }) => () => void }, path: string): void {
+  webServer.registerUpgrade({ path, handler: () => {} })
 }
 
 async function callEndpoint(routes: WebRoute[], path: string, body: unknown, ip: string): Promise<CapturedResponse> {
@@ -955,6 +961,21 @@ describe('native browser-auth cookie bridge', () => {
     expect(fetched.captured.statusCode).toBe(303)
     expect(fetched.captured.location).toBe('/')
     expectValidNativeCookie(fetched.captured.setCookie ?? '')
+
+    const backslash = jsonResponseCapture()
+    await route.handler(
+      httpRequest({
+        url: '/\\evil.example/steal',
+        host: 'dsh.example.com',
+        ip: '192.0.2.90',
+        cookie: sessionCookie('admin'),
+        headers: { 'sec-fetch-mode': 'navigate' },
+      }),
+      backslash.res,
+    )
+    expect(backslash.captured.statusCode).toBe(200)
+    expect(backslash.captured.body).toContain('content="0;url=/"')
+    expect(backslash.captured.body).not.toContain('evil.example')
   })
 
   it('mints the native cookie for a genuine loopback caller (local browser)', async () => {
@@ -1520,6 +1541,7 @@ describe('resource-form routes and fallback (dsh 0.2.2+)', () => {
   })
 
   it('mints the native cookie for a loopback index, then serves the resource', async () => {
+    registerCredentials('admin', 'secret1')
     const resource: ResourceFn = async () => html('<html>spa</html>')
     const { webServer } = fakeResourceWebAuthContext({
       preFallback: { resource },
@@ -2984,22 +3006,668 @@ describe('remote access sessions and devices', () => {
     expect(crossSite.statusCode).toBe(403)
   })
 
-  it('accepts legacy cookies but keeps them outside device management', async () => {
+  it('promotes a legacy cookie into device management on the access list request', async () => {
     registerCredentials('admin', 'supersecret1')
     const { routes, auth } = fakeWebAuthContext('0.0.0.0')
     const ip = '192.0.2.131'
-    const cookie = sessionCookie('admin')
-    expect(auth.authenticate(httpRequest({ host, ip, cookie }))).toBe(true)
+    const legacy = sessionCookie('admin')
+    expect(auth.authenticate(httpRequest({ host, ip, cookie: legacy }))).toBe(true)
     const access = await callRoute(routes, '/api/remote/access', httpRequest({
       host,
       ip,
-      cookie,
+      cookie: legacy,
       url: '/api/remote/access',
     }))
     expect(access.statusCode).toBe(200)
-    const body = JSON.parse(access.body) as { currentManaged: boolean; devices: unknown[] }
-    expect(body.currentManaged).toBe(false)
-    expect(body.devices).toEqual([])
+    const body = JSON.parse(access.body) as {
+      currentManaged: boolean
+      adopted: boolean
+      devices: Array<{ current: boolean; online: boolean }>
+    }
+    expect(body.currentManaged).toBe(true)
+    expect(body.adopted).toBe(true)
+    expect(body.devices).toHaveLength(1)
+    expect(body.devices[0]).toMatchObject({ current: true, online: false })
+
+    // The response carries a ledger-backed replacement cookie; the old cookie
+    // keeps working until its own expiry, as before.
+    const managed = sessionCookieHeader(access)
+    expect(managed).toMatch(/^dsh_sid=/)
+    expect(managed).not.toBe(legacy)
+    expect(auth.authenticate(httpRequest({ host, ip, cookie: managed }))).toBe(true)
+    const followUp = await callRoute(routes, '/api/remote/access', httpRequest({
+      host,
+      ip,
+      cookie: managed,
+      url: '/api/remote/access',
+    }))
+    const second = JSON.parse(followUp.body) as { currentManaged: boolean; adopted: boolean; devices: unknown[] }
+    expect(second.currentManaged).toBe(true)
+    expect(second.adopted).toBe(false)
+    expect(second.devices).toHaveLength(1)
+  })
+
+  it('adopts a loopback browser panel fetch but ignores scripts, cross-site requests and page navigations', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const fallbackHandler: WebRoute['handler'] = async (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.end('<html>index</html>')
+    }
+    const { routes, webServer, auth } = fakeWebAuthContext('0.0.0.0', [], undefined, fallbackHandler)
+
+    // Cookie-less loopback scripts stay unmanaged.
+    const script = await callRoute(routes, '/api/remote/access', httpRequest({
+      host: '127.0.0.1:3080',
+      ip: '127.0.0.1',
+      url: '/api/remote/access',
+    }))
+    expect(script.statusCode).toBe(200)
+    expect(JSON.parse(script.body)).toMatchObject({ currentManaged: false, adopted: false })
+    expect(script.setCookies ?? []).toEqual([])
+
+    // Cross-site browser requests cannot trigger loopback adoption.
+    for (const headers of [
+      { 'sec-fetch-mode': 'cors', 'sec-fetch-site': 'cross-site', origin: 'https://evil.example' },
+      { 'sec-fetch-mode': 'no-cors', 'sec-fetch-site': 'cross-site' },
+      { 'sec-fetch-mode': 'cors', 'sec-fetch-site': 'same-origin', origin: 'https://evil.example' },
+      { 'sec-fetch-mode': 'cors', 'sec-fetch-site': 'same-site' },
+      { 'sec-fetch-mode': 'navigate', 'sec-fetch-site': 'same-origin' },
+    ]) {
+      const crossSite = await callRoute(routes, '/api/remote/access', httpRequest({
+        host: '127.0.0.1:3080',
+        ip: '127.0.0.1',
+        url: '/api/remote/access',
+        headers,
+      }))
+      expect(crossSite.statusCode).toBe(200)
+      expect(JSON.parse(crossSite.body)).toMatchObject({ currentManaged: false, adopted: false })
+      expect(crossSite.setCookies ?? []).toEqual([])
+    }
+
+    // A same-origin browser fetch opening the panel is adopted, marked loopback.
+    const browser = await callRoute(routes, '/api/remote/access', httpRequest({
+      host: '127.0.0.1:3080',
+      ip: '127.0.0.1',
+      url: '/api/remote/access',
+      headers: { 'sec-fetch-mode': 'cors', 'sec-fetch-site': 'same-origin' },
+    }))
+    expect(browser.statusCode).toBe(200)
+    const adoptedBody = JSON.parse(browser.body) as {
+      adopted: boolean
+      currentManaged: boolean
+      devices: Array<{ id: string; origin?: string; current: boolean }>
+    }
+    expect(adoptedBody).toMatchObject({ adopted: true, currentManaged: true })
+    expect(adoptedBody.devices).toHaveLength(1)
+    expect(adoptedBody.devices[0]).toMatchObject({ current: true, origin: 'loopback' })
+    const managed = sessionCookieHeader(browser)
+    expect(auth.authenticate(httpRequest({ host: '127.0.0.1:3080', ip: '127.0.0.1', cookie: managed }))).toBe(true)
+
+    // A browser that cannot store cookies keeps hitting the same row: the
+    // binding is retained after delivery instead of minting a new loopback
+    // device on every poll.
+    const cookieLessRetry = await callRoute(routes, '/api/remote/access', httpRequest({
+      host: '127.0.0.1:3080',
+      ip: '127.0.0.1',
+      url: '/api/remote/access',
+      headers: { 'sec-fetch-mode': 'cors', 'sec-fetch-site': 'same-origin' },
+    }))
+    expect(JSON.parse(cookieLessRetry.body)).toMatchObject({ adopted: true, currentManaged: true })
+    expect(sessionCookieHeader(cookieLessRetry)).toBe(managed)
+    expect((JSON.parse(cookieLessRetry.body) as { devices: unknown[] }).devices).toHaveLength(1)
+
+    // A passive loopback session does not count as "signed in" while loopback
+    // trust is active, so the account page keeps advertising 本机地址免登录.
+    const status = await callRoute(routes, '/api/auth/status', httpRequest({
+      host: '127.0.0.1:3080',
+      ip: '127.0.0.1',
+      cookie: managed,
+    }))
+    expect(JSON.parse(status.body)).toMatchObject({
+      registered: true,
+      authenticated: true,
+      session: false,
+      trusted: true,
+      username: 'admin',
+    })
+
+    // Loopback-adopted devices cannot be revoked from device management.
+    const revoke = await callRoute(routes, '/api/remote/devices/revoke', jsonRequest('POST', {
+      id: adoptedBody.devices[0]!.id,
+    }, { host: 'dsh.example.com', ip: '192.0.2.150', cookie: sessionCookie('admin') }))
+    expect(revoke.statusCode).toBe(409)
+    expect(JSON.parse(revoke.body)).toMatchObject({ error: expect.stringContaining('本机免登录') })
+
+    // Page navigation never adopts: a legacy cookie visiting /index.html just
+    // continues through the existing native-cookie path (no managed cookie).
+    const legacy = sessionCookie('admin')
+    const served = jsonResponseCapture()
+    await webServer.fallback!(
+      httpRequest({ url: '/index.html', host: 'dsh.example.com', ip: '192.0.2.151', accept: 'text/html', cookie: legacy }),
+      served.res,
+    )
+    expect(served.captured.statusCode).toBe(200)
+    expect(served.captured.body).toBe('<html>index</html>')
+    expect((served.captured.setCookies ?? []).some(value => value.startsWith('dsh_sid='))).toBe(false)
+  })
+
+  it('rejects loopback adoption and passive loopback sessions once loopback login is required', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes, webServer, auth } = fakeWebAuthContext('0.0.0.0')
+    // First create a passive loopback session while the exemption is active.
+    const browser = await callRoute(routes, '/api/remote/access', httpRequest({
+      host: '127.0.0.1:3080',
+      ip: '127.0.0.1',
+      url: '/api/remote/access',
+      headers: { 'sec-fetch-mode': 'cors', 'sec-fetch-site': 'same-origin' },
+    }))
+    expect(JSON.parse(browser.body)).toMatchObject({ adopted: true, currentManaged: true })
+    const loopbackCookie = sessionCookieHeader(browser)
+
+    // Turning the policy on (through the real endpoint) revokes that passive
+    // session immediately.
+    const policy = await callRoute(routes, '/api/auth/policy', jsonRequest('POST', {
+      requireLoopbackLogin: true,
+    }, { host: 'dsh.example.com', ip: '192.0.2.152', cookie: sessionCookie('admin') }))
+    expect(policy.statusCode).toBe(200)
+    expect(JSON.parse(policy.body)).toEqual({ ok: true, requireLoopbackLogin: true })
+
+    // The old passive cookie is no longer accepted, and new loopback requests
+    // are unauthenticated and never adopted.
+    expect(JSON.parse((await callRoute(routes, '/api/auth/status', httpRequest({
+      host: '127.0.0.1:3080',
+      ip: '127.0.0.1',
+      cookie: loopbackCookie,
+    }))).body)).toMatchObject({
+      registered: true,
+      authenticated: false,
+      session: false,
+      trusted: false,
+    })
+    const denied = await callRoute(routes, '/api/remote/access', httpRequest({
+      host: '127.0.0.1:3080',
+      ip: '127.0.0.1',
+      url: '/api/remote/access',
+      headers: { 'sec-fetch-mode': 'cors', 'sec-fetch-site': 'same-origin' },
+    }))
+    expect(denied.statusCode).toBe(401)
+
+    // A loopback WebSocket upgrade is not adopted either while the switch is on.
+    makeUpgradeRoute(webServer, '/api/adopt-blocked.mux')
+    const socket = { once: () => socket, destroy: () => {}, end: () => {} } as unknown as Duplex
+    webServer.upgrades.get('/api/adopt-blocked.mux')!.handler(
+      httpRequest({
+        host: '127.0.0.1:3080',
+        ip: '127.0.0.1',
+        headers: { origin: 'http://127.0.0.1:3080', 'user-agent': 'Mozilla/5.0' },
+      }),
+      socket,
+      Buffer.alloc(0),
+    )
+
+    // A legacy cookie (remote) still authenticates and adopts normally.
+    const legacy = sessionCookie('admin')
+    const adopted = await callRoute(routes, '/api/remote/access', httpRequest({
+      host: 'dsh.example.com',
+      ip: '192.0.2.153',
+      cookie: legacy,
+      url: '/api/remote/access',
+    }))
+    expect(JSON.parse(adopted.body)).toMatchObject({ adopted: true, currentManaged: true })
+    // Only the legacy session was created; the blocked loopback WS left no row.
+    expect((JSON.parse(adopted.body) as { devices: unknown[] }).devices).toHaveLength(1)
+
+    // Turning the exemption back on does not resurrect the revoked cookie.
+    setRequireLoopbackLogin(false)
+    expect(JSON.parse((await callRoute(routes, '/api/auth/status', httpRequest({
+      host: '127.0.0.1:3080',
+      ip: '127.0.0.1',
+      cookie: loopbackCookie,
+    }))).body)).toMatchObject({
+      registered: true,
+      authenticated: true,
+      session: false,
+      trusted: true,
+    })
+    // The revoked cookie is not resurrected even for a non-loopback caller.
+    expect(auth.authenticate(httpRequest({
+      host: 'dsh.example.com',
+      ip: '192.0.2.157',
+      cookie: loopbackCookie,
+    }))).toBe(false)
+  })
+
+  it('revokes a deferred session and closes its socket when the browser logs out', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes, webServer } = fakeWebAuthContext('0.0.0.0')
+    const ip = '192.0.2.154'
+    const legacy = sessionCookie('admin')
+    makeUpgradeRoute(webServer, '/api/adopt-logout.mux')
+    let closed = false
+    let closeListener: (() => void) | undefined
+    const socket = {
+      once: (event: string, listener: () => void) => {
+        if (event === 'close') closeListener = listener
+        return socket
+      },
+      destroy: () => { closed = true; closeListener?.() },
+    } as unknown as Duplex
+    webServer.upgrades.get('/api/adopt-logout.mux')!.handler(
+      httpRequest({ host: 'dsh.example.com', ip, cookie: legacy, headers: { 'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0' } }),
+      socket,
+      Buffer.alloc(0),
+    )
+    expect(closed).toBe(false)
+    const logout = await callRoute(routes, '/api/auth/logout', httpRequest({
+      method: 'POST',
+      host: 'dsh.example.com',
+      ip,
+      cookie: legacy,
+    }))
+    expect(logout.statusCode).toBe(200)
+    expect(closed).toBe(true)
+
+    // The deferred ledger row is gone: a fresh managed login sees only itself.
+    const login = await callEndpoint(routes, '/api/auth/login', { username: 'admin', password: 'supersecret1' }, '192.0.2.155')
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({
+      host: 'dsh.example.com',
+      ip: '192.0.2.155',
+      cookie: sessionCookieHeader(login),
+      url: '/api/remote/access',
+    }))
+    expect((JSON.parse(access.body) as { devices: unknown[] }).devices).toHaveLength(1)
+  })
+
+  it('caps a legacy adoption at the old cookie expiry instead of renewing it for the full session lifetime', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes } = fakeWebAuthContext('0.0.0.0')
+    const ip = '192.0.2.156'
+    const legacy = sessionCookie('admin', 120)
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({
+      host: 'dsh.example.com',
+      ip,
+      cookie: legacy,
+      url: '/api/remote/access',
+    }))
+    expect(JSON.parse(access.body)).toMatchObject({ adopted: true, currentManaged: true })
+    const managed = sessionCookieHeader(access)
+    const raw = managed.slice('dsh_sid='.length)
+    const payload = JSON.parse(Buffer.from(raw.slice(0, raw.indexOf('.')), 'base64url').toString('utf8')) as { e: number }
+    const nowSec = Math.floor(Date.now() / 1000)
+    expect(payload.e).toBeGreaterThanOrEqual(nowSec)
+    expect(payload.e).toBeLessThanOrEqual(nowSec + 125)
+    // The browser-side Max-Age is capped to the same short lifetime.
+    const captured = access.setCookies?.find(value => value.startsWith('dsh_sid=')) ?? ''
+    const maxAge = Number(/Max-Age=(\d+)/.exec(captured)?.[1])
+    expect(maxAge).toBeGreaterThan(0)
+    expect(maxAge).toBeLessThanOrEqual(125)
+  })
+
+  it('tracks a legacy-cookie WebSocket under a deferred session and reuses it on adoption', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes, webServer, auth } = fakeWebAuthContext('0.0.0.0')
+    const ip = '192.0.2.140'
+    const legacy = sessionCookie('admin')
+    makeUpgradeRoute(webServer, '/api/adopt-legacy.mux')
+    let closed = false
+    let closeListener: (() => void) | undefined
+    const socket = {
+      once: (event: string, listener: () => void) => {
+        if (event === 'close') closeListener = listener
+        return socket
+      },
+      destroy: () => { closed = true; closeListener?.() },
+    } as unknown as Duplex
+    webServer.upgrades.get('/api/adopt-legacy.mux')!.handler(
+      httpRequest({ host, ip, cookie: legacy, headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0.0.0' } }),
+      socket,
+      Buffer.alloc(0),
+    )
+    expect(closed).toBe(false)
+    // The pending row is marked so a restart can drop it instead of leaving a
+    // duplicate offline device behind.
+    const ledgerFile = join(authDir, 'web-auth-sessions.json')
+    const pendingRow = (JSON.parse(readFileSync(ledgerFile, 'utf8')) as {
+      sessions: Array<{ origin?: string; deferred?: boolean }>
+    }).sessions[0]
+    expect(pendingRow).toMatchObject({ origin: 'legacy', deferred: true })
+
+    // The deferred session is online before the browser ever gets its cookie.
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({
+      host,
+      ip,
+      cookie: legacy,
+      url: '/api/remote/access',
+    }))
+    const body = JSON.parse(access.body) as {
+      adopted: boolean
+      currentManaged: boolean
+      devices: Array<{ id: string; current: boolean; online: boolean; browser?: string }>
+    }
+    expect(body.adopted).toBe(true)
+    expect(body.currentManaged).toBe(true)
+    expect(body.devices).toHaveLength(1)
+    expect(body.devices[0]).toMatchObject({ current: true, online: true, browser: 'Chrome' })
+    const managed = sessionCookieHeader(access)
+    expect(managed).not.toBe(legacy)
+    expect(auth.authenticate(httpRequest({ host, ip, cookie: managed }))).toBe(true)
+    // Delivering the cookie clears the pending marker so the row survives a
+    // restart as a normal managed session.
+    const deliveredRow = (JSON.parse(readFileSync(ledgerFile, 'utf8')) as {
+      sessions: Array<{ origin?: string; deferred?: boolean }>
+    }).sessions[0]
+    expect(deliveredRow.origin).toBe('legacy')
+    expect(deliveredRow.deferred).toBeUndefined()
+
+    // If the browser still presents the old cookie (for example it could not
+    // store the replacement), the retained binding hands back the same row
+    // instead of minting a duplicate device.
+    const oldCookieRetry = await callRoute(routes, '/api/remote/access', httpRequest({
+      host,
+      ip,
+      cookie: legacy,
+      url: '/api/remote/access',
+    }))
+    expect(sessionCookieHeader(oldCookieRetry)).toBe(managed)
+    expect((JSON.parse(oldCookieRetry.body) as { devices: unknown[] }).devices).toHaveLength(1)
+
+    const followUp = await callRoute(routes, '/api/remote/access', httpRequest({
+      host,
+      ip,
+      cookie: managed,
+      url: '/api/remote/access',
+    }))
+    const second = JSON.parse(followUp.body) as { adopted: boolean; devices: Array<{ current: boolean; online: boolean }> }
+    expect(second.adopted).toBe(false)
+    expect(second.devices).toHaveLength(1)
+    expect(second.devices[0]).toMatchObject({ current: true, online: true })
+
+    // Revoking the managed session also closes the socket tracked for it.
+    const revoke = await callRoute(routes, '/api/remote/devices/revoke', jsonRequest('POST', {
+      id: body.devices[0]!.id,
+    }, { host, ip: '192.0.2.141', cookie: sessionCookie('admin') }))
+    expect(revoke.statusCode).toBe(200)
+    expect(closed).toBe(true)
+  })
+
+  it('tracks a loopback browser WebSocket under a deferred session and adopts it on the panel fetch', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes, webServer } = fakeWebAuthContext('0.0.0.0')
+    const userAgent = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
+    makeUpgradeRoute(webServer, '/api/adopt-loopback.mux')
+    const socket = {
+      once: () => socket,
+      destroy: () => {},
+    } as unknown as Duplex
+    webServer.upgrades.get('/api/adopt-loopback.mux')!.handler(
+      httpRequest({
+        host: '127.0.0.1:3080',
+        ip: '127.0.0.1',
+        headers: { origin: 'http://127.0.0.1:3080', 'user-agent': userAgent },
+      }),
+      socket,
+      Buffer.alloc(0),
+    )
+
+    const browser = await callRoute(routes, '/api/remote/access', httpRequest({
+      host: '127.0.0.1:3080',
+      ip: '127.0.0.1',
+      url: '/api/remote/access',
+      headers: {
+        'sec-fetch-mode': 'cors',
+        'sec-fetch-site': 'same-origin',
+        'user-agent': userAgent,
+      },
+    }))
+    const body = JSON.parse(browser.body) as {
+      adopted: boolean
+      devices: Array<{ current: boolean; online: boolean; browser?: string; platform?: string }>
+    }
+    expect(body.adopted).toBe(true)
+    expect(body.devices).toHaveLength(1)
+    expect(body.devices[0]).toMatchObject({ current: true, online: true, browser: 'Chrome', platform: 'Linux' })
+    expect(sessionCookieHeader(browser)).toMatch(/^dsh_sid=/)
+  })
+
+  it('rejects cross-site or headerless loopback upgrades and accepts a same-origin one', async () => {
+    registerCredentials('admin', 'adoption-test-password')
+    const { routes, webServer } = fakeWebAuthContext('0.0.0.0')
+    const upgrade = (path: string, headers: Record<string, string>) => {
+      makeUpgradeRoute(webServer, path)
+      const socket = { once: () => socket, destroy: () => {} } as unknown as Duplex
+      webServer.upgrades.get(path)!.handler(
+        httpRequest({ host: '127.0.0.1:3080', ip: '127.0.0.1', headers }),
+        socket,
+        Buffer.alloc(0),
+      )
+    }
+    upgrade('/api/adopt-cross.mux', { origin: 'https://evil.example', 'user-agent': 'Mozilla/5.0' })
+    upgrade('/api/adopt-no-origin.mux', { 'user-agent': 'Mozilla/5.0' })
+    upgrade('/api/adopt-same.mux', { origin: 'http://127.0.0.1:3080', 'sec-fetch-site': 'same-origin' })
+
+    const login = await callEndpoint(routes, '/api/auth/login', { username: 'admin', password: 'adoption-test-password' }, '192.0.2.160')
+    const cookie = sessionCookieHeader(login)
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({
+      host: 'dsh.example.com',
+      ip: '192.0.2.160',
+      cookie,
+      url: '/api/remote/access',
+    }))
+    const body = JSON.parse(access.body) as { devices: Array<{ origin?: string }> }
+    // The login session plus the single same-origin deferred loopback session.
+    expect(body.devices).toHaveLength(2)
+    expect(body.devices.filter(device => device.origin === 'loopback')).toHaveLength(1)
+  })
+
+  it('revokes a loopback deferred session on logout', async () => {
+    registerCredentials('admin', 'adoption-test-password')
+    const { routes, webServer } = fakeWebAuthContext('0.0.0.0')
+    makeUpgradeRoute(webServer, '/api/adopt-loop-logout.mux')
+    let closed = false
+    let closeListener: (() => void) | undefined
+    const socket = {
+      once: (event: string, listener: () => void) => {
+        if (event === 'close') closeListener = listener
+        return socket
+      },
+      destroy: () => { closed = true; closeListener?.() },
+    } as unknown as Duplex
+    webServer.upgrades.get('/api/adopt-loop-logout.mux')!.handler(
+      httpRequest({
+        host: '127.0.0.1:3080',
+        ip: '127.0.0.1',
+        headers: { origin: 'http://127.0.0.1:3080', 'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0' },
+      }),
+      socket,
+      Buffer.alloc(0),
+    )
+    const logout = await callRoute(routes, '/api/auth/logout', httpRequest({
+      method: 'POST',
+      host: '127.0.0.1:3080',
+      ip: '127.0.0.1',
+      headers: { 'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0' },
+    }))
+    expect(logout.statusCode).toBe(200)
+    expect(closed).toBe(true)
+
+    const login = await callEndpoint(routes, '/api/auth/login', { username: 'admin', password: 'adoption-test-password' }, '192.0.2.161')
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({
+      host: 'dsh.example.com',
+      ip: '192.0.2.161',
+      cookie: sessionCookieHeader(login),
+      url: '/api/remote/access',
+    }))
+    expect((JSON.parse(access.body) as { devices: unknown[] }).devices).toHaveLength(1)
+  })
+
+  it('drops deferred sessions when the signing secret rotates', async () => {
+    registerCredentials('admin', 'rotation-old-password')
+    const { routes, webServer } = fakeWebAuthContext('0.0.0.0')
+    makeUpgradeRoute(webServer, '/api/adopt-rotate.mux')
+    const socket = { once: () => socket, destroy: () => {} } as unknown as Duplex
+    webServer.upgrades.get('/api/adopt-rotate.mux')!.handler(
+      httpRequest({
+        host: 'dsh.example.com',
+        ip: '192.0.2.170',
+        cookie: sessionCookie('admin'),
+        headers: { 'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0' },
+      }),
+      socket,
+      Buffer.alloc(0),
+    )
+    changePassword('rotation-old-password', 'rotation-new-password')
+    const login = await callEndpoint(routes, '/api/auth/login', { username: 'admin', password: 'rotation-new-password' }, '192.0.2.170')
+    expect(login.statusCode).toBe(200)
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({
+      host: 'dsh.example.com',
+      ip: '192.0.2.170',
+      cookie: sessionCookieHeader(login),
+      url: '/api/remote/access',
+    }))
+    const body = JSON.parse(access.body) as { devices: Array<{ origin?: string }> }
+    expect(body.devices).toHaveLength(1)
+    expect(body.devices.some(device => device.origin === 'loopback')).toBe(false)
+  })
+
+  it('prunes loopback and undelivered legacy rows on activation while keeping delivered sessions', () => {
+    registerCredentials('admin', 'secret1')
+    const now = Date.now()
+    const ledgerFile = join(authDir, 'web-auth-sessions.json')
+    const row = (id: string, extra: Record<string, unknown>) => ({
+      id,
+      username: 'admin',
+      createdAt: now - 1_000,
+      expiresAt: now + 60_000,
+      browser: 'Chrome',
+      platform: 'Linux',
+      ...extra,
+    })
+    writeFileSync(ledgerFile, JSON.stringify({
+      version: 1,
+      secretFingerprint: secretFingerprint(getSessionSecret() ?? ''),
+      sessions: [
+        row('a'.repeat(64), { origin: 'loopback' }),
+        row('b'.repeat(64), { origin: 'loopback', deferred: true }),
+        row('c'.repeat(64), { origin: 'legacy', deferred: true }),
+        row('d'.repeat(64), { origin: 'legacy' }),
+        row('e'.repeat(64), {}),
+      ],
+    }))
+    fakeWebAuthContext('0.0.0.0')
+    const remaining = (JSON.parse(readFileSync(ledgerFile, 'utf8')) as {
+      sessions: Array<{ id: string }>
+    }).sessions.map(entry => entry.id).sort()
+    expect(remaining).toEqual(['d'.repeat(64), 'e'.repeat(64)])
+  })
+
+  it('parses only the exact dsh_sid cookie name', () => {
+    registerCredentials('admin', 'secret1')
+    const { auth } = fakeWebAuthContext('0.0.0.0')
+    const valid = sessionCookie('admin')
+    // A shadowing name containing the `dsh_sid=` substring must not win.
+    expect(auth.authenticate(httpRequest({
+      host: 'dsh.example.com',
+      ip: '192.0.2.180',
+      cookie: `x_dsh_sid=shadow; ${valid}`,
+    }))).toBe(true)
+    // Nor may a bad exact cookie be hidden by a valid shadowing one.
+    expect(auth.authenticate(httpRequest({
+      host: 'dsh.example.com',
+      ip: '192.0.2.180',
+      cookie: `x_dsh_sid=${valid.slice('dsh_sid='.length)}; dsh_sid=shadow`,
+    }))).toBe(false)
+  })
+
+  it('shares one deferred record across same-key handshakes and closes every socket', async () => {
+    registerCredentials('admin', 'supersecret1')
+    const { routes, webServer } = fakeWebAuthContext('0.0.0.0')
+    const ip = '192.0.2.181'
+    const legacy = sessionCookie('admin')
+    makeUpgradeRoute(webServer, '/api/adopt-multi.mux')
+    const makeSocket = () => {
+      const state = { closed: false }
+      let listener: (() => void) | undefined
+      const socket = {
+        once: (event: string, fn: () => void) => {
+          if (event === 'close') listener = fn
+          return socket
+        },
+        destroy: () => { state.closed = true; listener?.() },
+      } as unknown as Duplex
+      return { socket, state }
+    }
+    const first = makeSocket()
+    const second = makeSocket()
+    for (const { socket } of [first, second]) {
+      webServer.upgrades.get('/api/adopt-multi.mux')!.handler(
+        httpRequest({ host: 'dsh.example.com', ip, cookie: legacy, headers: { 'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0' } }),
+        socket,
+        Buffer.alloc(0),
+      )
+    }
+    const ledger = JSON.parse(readFileSync(join(authDir, 'web-auth-sessions.json'), 'utf8')) as { sessions: unknown[] }
+    expect(ledger.sessions).toHaveLength(1)
+
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({
+      host: 'dsh.example.com',
+      ip: '192.0.2.182',
+      cookie: legacy,
+      url: '/api/remote/access',
+    }))
+    const body = JSON.parse(access.body) as { devices: Array<{ id: string; online: boolean; current: boolean }> }
+    expect(body.devices).toHaveLength(1)
+    expect(body.devices[0]).toMatchObject({ current: true, online: true })
+
+    const revoke = await callRoute(routes, '/api/remote/devices/revoke', jsonRequest('POST', {
+      id: body.devices[0]!.id,
+    }, { host: 'dsh.example.com', ip: '192.0.2.183', cookie: sessionCookie('admin') }))
+    expect(revoke.statusCode).toBe(200)
+    expect(first.state.closed).toBe(true)
+    expect(second.state.closed).toBe(true)
+  })
+
+  it('revokes an already-delivered legacy binding when the browser logs out with the old cookie', async () => {
+    registerCredentials('admin', 'adoption-test-password')
+    const { routes, webServer } = fakeWebAuthContext('0.0.0.0')
+    const ip = '192.0.2.184'
+    const legacy = sessionCookie('admin')
+    makeUpgradeRoute(webServer, '/api/adopt-delivered-logout.mux')
+    let closed = false
+    let closeListener: (() => void) | undefined
+    const socket = {
+      once: (event: string, listener: () => void) => {
+        if (event === 'close') closeListener = listener
+        return socket
+      },
+      destroy: () => { closed = true; closeListener?.() },
+    } as unknown as Duplex
+    webServer.upgrades.get('/api/adopt-delivered-logout.mux')!.handler(
+      httpRequest({ host: 'dsh.example.com', ip, cookie: legacy, headers: { 'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0' } }),
+      socket,
+      Buffer.alloc(0),
+    )
+    const access = await callRoute(routes, '/api/remote/access', httpRequest({
+      host: 'dsh.example.com',
+      ip,
+      cookie: legacy,
+      url: '/api/remote/access',
+    }))
+    expect(JSON.parse(access.body)).toMatchObject({ adopted: true, currentManaged: true })
+    const ledgerFile = join(authDir, 'web-auth-sessions.json')
+    expect((JSON.parse(readFileSync(ledgerFile, 'utf8')) as { sessions: Array<{ deferred?: boolean }> }).sessions[0]?.deferred).toBeUndefined()
+
+    // The browser never stored the replacement and still presents the old
+    // cookie; logout must find the retained binding and revoke the row.
+    const logout = await callRoute(routes, '/api/auth/logout', httpRequest({
+      method: 'POST',
+      host: 'dsh.example.com',
+      ip,
+      cookie: legacy,
+      headers: { 'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0' },
+    }))
+    expect(logout.statusCode).toBe(200)
+    expect(closed).toBe(true)
+    expect((JSON.parse(readFileSync(ledgerFile, 'utf8')) as { sessions: unknown[] }).sessions).toEqual([])
   })
 
   it('rejects a signed cookie whose session id is missing from the ledger', () => {

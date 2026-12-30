@@ -4,7 +4,7 @@
 
 ## 会话认证
 
-密码用 scrypt（随机盐，64 字节）散列存 `$DSH_HOME/web-auth.json`（默认 `~/.dsh/`，含 `username` / `passwordHash` / `secret`）；会话 cookie `dsh_sid` = `base64url(JSON{u,e,s}).HMAC-SHA256(secret)`，14 天有效、`HttpOnly` + `SameSite=Lax`。`s` 是 32 字节受管会话 ID（仅存在于 cookie；服务端账本只存 `sha256(s)`、设备标签与绝对到期时间，默认 `web-auth-sessions.json`、0600）。没有 `s` 的旧 cookie 仍按 HMAC+到期接受，但不入账本、不可按设备撤销。`secret` 随机 32 字节，`auth-reset`/改密/改用户名时轮换；账本按 `secretFingerprint` 检测轮换并清空记录（详见 `remote-access.md`「会话账本」）。
+密码用 scrypt（随机盐，64 字节）散列存 `$DSH_HOME/web-auth.json`（默认 `~/.dsh/`，含 `username` / `passwordHash` / `secret`）；会话 cookie `dsh_sid` = `base64url(JSON{u,e,s}).HMAC-SHA256(secret)`，14 天有效、`HttpOnly` + `SameSite=Lax`。`s` 是 32 字节受管会话 ID（仅存在于 cookie；服务端账本只存 `sha256(s)`、设备标签与绝对到期时间，默认 `web-auth-sessions.json`、0600）。没有 `s` 的旧 cookie 仍按 HMAC+到期接受，但不在账本中（需经 `GET /api/remote/access` 或 WebSocket 升级自动纳管后才进入设备列表，见 `remote-access.md`「兼容与迁移」）；本机免登录纳管的记录带 `origin: 'loopback'`，开启「本机登录校验」即失效。`secret` 随机 32 字节，`auth-reset`/改密/改用户名时轮换；账本按 `secretFingerprint` 检测轮换并清空记录（详见 `remote-access.md`「会话账本」）。
 
 **HTTPS 监听（0.2.1 的 `--tls-cert`/`--tls-key`）下追加 `; Secure`**：`secure = webServer.protocol === 'https:'`（0.2.0 线无 `protocol` → `false`，cookie 逐字节不变）。`dsh_sid` 与补签的原生 cookie 同步切换——set/clear 都带 `Secure`，原生 cookie 的 audience 从 host 变为完整 origin（见 `native-auth-bridge.md`）。
 
@@ -37,7 +37,7 @@
 
 ## `authenticated` 不等于「已登录」（退出登录在本机是空操作）
 
-`isAuthorized()` = `isTrustedOrigin() || 有效会话`，本机免登录时第一项恒真，所以**点退出登录后 `authenticated` 依然是 true**——清掉的 `dsh_sid` 本来就没被用到，`GET /` 还会被静默补签回原生 cookie（浏览器页面导航走 200 跳板，见 `native-auth-bridge.md`），用户全程无感，回到「远程&认证」页仍是「已登录」。前端把 `authenticated` 当「已登录」就会给出一个点了没任何效果的退出按钮。因此 status 端点（`src/auth.ts:545`）额外返回 **`session`（持有有效 `dsh_sid`）** 与 **`trusted`（靠本机隐式信任放行）**；`authenticated` 保持原义（tapIndex 跳转脚本、登录页、既有脚本都依赖它）。前端按 `session === true` 得 `signedIn`：`signedIn` 才显示「当前登录：xxx」+「退出登录」，否则显示「管理员账号：xxx」+ 一行说明「本机地址免登录……」且不渲染退出按钮。**username 取值同步改**：优先会话里的用户名，无会话才回落到 `getUsername()`（存储账号名，不是本调用者证明过的身份）。
+`isAuthorized()` = `isTrustedOrigin() || 有效会话`，本机免登录时第一项恒真，所以**点退出登录后 `authenticated` 依然是 true**——清掉的 `dsh_sid` 本来就没被用到，`GET /` 还会被静默补签回原生 cookie（浏览器页面导航走 200 跳板，见 `native-auth-bridge.md`），用户全程无感，回到「远程&认证」页仍是「已登录」。前端把 `authenticated` 当「已登录」就会给出一个点了没任何效果的退出按钮。因此 status 端点（`src/auth.ts:545`）额外返回 **`session`（持有有效 `dsh_sid`）** 与 **`trusted`（靠本机隐式信任放行）**；`authenticated` 保持原义（tapIndex 跳转脚本、登录页、既有脚本都依赖它）。前端按 `session === true` 得 `signedIn`：`signedIn` 才显示「当前登录：xxx」+「退出登录」，否则显示「管理员账号：xxx」+ 一行说明「本机地址免登录……」且不渲染退出按钮（`origin: 'loopback'` 的被动纳管会话在免登录生效时也归入后者）。**username 取值同步改**：优先会话里的用户名，无会话才回落到 `getUsername()`（存储账号名，不是本调用者证明过的身份）。
 
 ## 信任判定：按请求，不按绑定地址（重要）
 

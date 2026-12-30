@@ -81,6 +81,7 @@
 
 - **官方**：Remote 把二维码/配对登录的 Peer 注册到 `deviceHub`（`bindLogin`、`pending`），登录时用 `newBrowserIdentity(request, secure)` 生成官方 `deviceId`，从 Client Hints/UA 读取设备型号、系统版本、浏览器名与版本（`readBrowserDeviceDetails`）；Device Hub 用 `browser-profile` 识别（每 origin 的 IndexedDB 私钥派生的设备 ID）把同一浏览器的多个登录合并成一行；设备目录显示设备行、当前/在线/最近登录、待审批的“Pairing”行；配对审批与官方设备退登都作用于这套 `deviceId`。
 - **我们**：`src/session-store.ts` 的 `describeDevice()` 只按 UA 正则解析浏览器名与平台；会话账本只存 `browser`/`platform`；没有把登录 Peer 注册给 `deviceHub`（`src/` 中无 `deviceHub` 引用）；因此我们的设备列表与官方设备目录是两套，互相看不到设备，官方设备管理退登也撤销不了我们的会话（见 `settings-section.md` 的边界说明）。
+- **现状（2026-12-30 更新）**：实机曾出现“官方设备管理能看到两台，本插件设备列表为空”——原因是官方目录用原生凭据，而本插件账本当时只收录升级后新签发的 `dsh_sid`，旧 `{u,e}` 会话与本机免登录浏览器都不在账本。现已加入自动纳管：旧 cookie 在打开 `GET /api/remote/access` 或 WebSocket 升级时升级为受管会话并跟踪 socket；本机免登录浏览器在带同源证据的面板请求/WebSocket 升级时纳管为 `origin: 'loopback'` 的被动设备（打开面板或重连即可在线；开启「本机登录校验」即撤销）；页面导航只保留原生 cookie 补签、不再纳管；尚未投递的延迟记录在重启时清理，避免重复离线行（详见 `remote-access.md`「兼容与迁移」）。两边设备可见性因此基本对齐，但这只是让现有浏览器进入我们自己的账本，**不是** Device Hub 融合：设备标识仍仅按 UA、不读 Client Hints、不参与 `browser-profile` 识别，未纳管的官方凭据仍不会出现在本插件列表，本插件会话也不会出现在官方 Device management。
 - **影响**：设备管理能看到“Chrome on Linux”，但无法显示设备型号/系统版本/浏览器版本；同一个浏览器配置在不同设备上的合并、跨登录识别都没有；解锁官方页面看到的设备目录只含官方凭据。
 - **难点**：要接 Device Hub 需要把我们的登录 Peer/连接绑定到 `deviceHub`，涉及 `connection` 的 Peer 生命周期与设备识别策略，并会触及 `connection` 行注入约束（红线 1），且等于要把会话账本与官方目录做映射；改动面大于 P2，应先独立设计再动。可选折中：只在本插件设备列表上增加 Client Hints 解析（型号/系统版本/浏览器版本），不做官方目录融合。
 - **决策提示**：如果产品目标只是“设备管理显示更完整”，先做折中；只有需要和官方设备目录/自动化界面统一身份时才做完整融合。

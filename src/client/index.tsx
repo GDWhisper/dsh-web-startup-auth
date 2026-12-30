@@ -1749,6 +1749,11 @@ body[data-ds-dark-theme] .dsh-wsa-logs-chip {
   background: var(--dsw-alias-bg-layer-2, #f2f3f5);
 }
 
+.dsh-wsa-tag--loopback {
+  color: var(--dsw-alias-label-secondary, #4e5969);
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary, #4e5969) 10%, transparent);
+}
+
 @media (max-width: 520px) {
   .dsh-wsa-invite {
     flex-direction: column;

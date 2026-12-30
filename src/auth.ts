@@ -73,7 +73,7 @@ import {
   PAIRING_POLL_INTERVAL_MS,
   PairingRequestStore,
 } from './pairing-store.ts'
-import { describeDevice, secretFingerprint, SessionLedger } from './session-store.ts'
+import { describeDevice, secretFingerprint, SessionLedger, type SessionOrigin } from './session-store.ts'
 import {
   authStateFile,
   hasCredentials,
@@ -374,8 +374,8 @@ function pruneLoginFailures(now = Date.now()): void {
 }
 
 /** Cookie header string for a session cookie with the configured expiry. */
-function sessionCookieSet(value: string, secure: boolean): string {
-  const attributes = `${SESSION_COOKIE}=${value}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${getSessionMaxAgeSec()}`
+function sessionCookieSet(value: string, secure: boolean, maxAgeSec: number = getSessionMaxAgeSec()): string {
+  const attributes = `${SESSION_COOKIE}=${value}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAgeSec}`
   return secure ? `${attributes}; Secure` : attributes
 }
 
@@ -389,12 +389,15 @@ function sessionCookieClear(secure: boolean): string {
 function parseSessionCookie(req: IncomingMessage): string | undefined {
   const cookie = req.headers.cookie
   if (!cookie) return undefined
-  // Simple cookie parser (no full RFC compliance needed for a single cookie)
-  const start = cookie.indexOf(SESSION_COOKIE + '=')
-  if (start === -1) return undefined
-  const valueStart = start + SESSION_COOKIE.length + 1
-  const end = cookie.indexOf(';', valueStart)
-  return end === -1 ? cookie.slice(valueStart) : cookie.slice(valueStart, end)
+  // Match the cookie name exactly (a substring match would let `xdsh_sid=`
+  // shadow `dsh_sid=` depending on ordering).
+  for (const segment of cookie.split(';')) {
+    const at = segment.indexOf('=')
+    if (at === -1) continue
+    if (segment.slice(0, at).trim() !== SESSION_COOKIE) continue
+    return segment.slice(at + 1).trim()
+  }
+  return undefined
 }
 
 /** Parse a JSON body from an incoming request, capped at MAX_BODY_BYTES. */
@@ -882,8 +885,9 @@ export function apply(ctx: Context, _config: Config): void {
   // and expiry. The ledger stores only SHA-256(session id), device labels and
   // the absolute expiry, so a session can be revoked per device without
   // holding a reusable cookie value in the file. A cookie without the id is a
-  // pre-ledger session and is still honoured until its signed expiry; it is
-  // deliberately absent from the device list and cannot be revoked alone.
+  // pre-ledger session and is still honoured until its signed expiry; it joins
+  // the device list only after a controlled adoption (WebSocket handshake or
+  // the access panel), which mints a ledger-backed cookie.
   const sessions = new SessionLedger(authStateFile('sessions'), {
     onWarning: (message) => { ctx.logger.warn('web-auth: %s', message) },
   })
@@ -892,6 +896,26 @@ export function apply(ctx: Context, _config: Config): void {
   // its pool and drops it on unload, and a restart starts empty.
   const pairing = new PairingRequestStore()
   ctx.effect(() => () => { pairing.clear() }, 'web-auth: pairing requests')
+  /** Sessions created for unmanaged browsers during a WebSocket handshake. */
+  interface DeferredAdoption {
+    raw: string
+    sessionId: string
+    recordId: string
+  }
+  const deferredAdoptions = new Map<string, DeferredAdoption>()
+  /**
+   * Ids of loopback-adopted records that must never authenticate again, even
+   * if a failed ledger write leaves the row behind and the loopback exemption
+   * is later re-enabled. New loopback rows (after the flag is turned off)
+   * receive fresh random ids and are unaffected.
+   */
+  const revokedLoopbackRecords = new Set<string>()
+  /**
+   * Any loopback-origin row created before this instant is rejected even after
+   * the switch is turned off again. It backs up `revokedLoopbackRecords` when
+   * enumerating/revoking the ledger fails to persist.
+   */
+  let loopbackRevocationCutoff = -1
   /**
    * Align the ledger with the current session-signing secret. When the
    * fingerprint changes (password/username change, `auth-reset`, credential
@@ -912,6 +936,9 @@ export function apply(ctx: Context, _config: Config): void {
       closeAllSessionConnections()
       invites.cancel()
       pairing.clear()
+      deferredAdoptions.clear()
+      revokedLoopbackRecords.clear()
+      loopbackRevocationCutoff = -1
     }
   }
 
@@ -953,6 +980,12 @@ export function apply(ctx: Context, _config: Config): void {
     if (typeof parsed.s !== 'string' || parsed.s === '') return undefined
     const record = sessions.validate(parsed.s)
     if (record === undefined || record.username !== parsed.u) return undefined
+    // A loopback-adopted session must not outlive the loopback exemption that
+    // justified it: once "require loopback login" is enabled it needs a real
+    // password/invite/pairing login instead of the passive adoption cookie.
+    if (record.origin === 'loopback' &&
+        (getRequireLoopbackLogin() || record.createdAt < loopbackRevocationCutoff ||
+         revokedLoopbackRecords.has(record.id))) return undefined
     return { username: parsed.u, id: record.id }
   }
 
@@ -964,25 +997,283 @@ export function apply(ctx: Context, _config: Config): void {
   const isAuthorized = (req: IncomingMessage): boolean =>
     isTrustedOrigin(req) || readSessionIdentity(req) !== undefined
 
+  interface ManagedSession {
+    raw: string
+    sessionId: string
+    recordId: string
+    expiresAt: number
+  }
+
+  /** Remaining cookie Max-Age for a session with the given absolute expiry. */
+  const sessionCookieMaxAge = (expiresAtMs: number): number =>
+    Math.max(1, Math.ceil((expiresAtMs - Date.now()) / 1000))
+
+  /** Remaining expiry (ms) of the signed cookie payload, for legacy caps. */
+  const readSessionExpiryMs = (req: IncomingMessage): number | undefined => {
+    const raw = parseSessionCookie(req)
+    if (raw === undefined) return undefined
+    const dot = raw.indexOf('.')
+    if (dot === -1) return undefined
+    try {
+      const parsed = JSON.parse(Buffer.from(raw.slice(0, dot), 'base64url').toString('utf8')) as { e?: unknown }
+      return typeof parsed.e === 'number' && Number.isFinite(parsed.e) ? parsed.e * 1000 : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   /**
-   * Build a signed `<payload>.<hmac>` value carrying a fresh ledger session.
+   * Create a ledger-backed session and sign its cookie value.
    * @param req - request whose User-Agent labels the device.
    * @param username - authenticated administrator.
-   * @returns cookie value for `dsh_sid`.
+   * @param origin - mark adopted sessions (legacy/loopback) in the ledger.
+   * @param expiresAtMs - optional cap (a legacy cookie must not be renewed past its own expiry).
+   * @param deferred - true for a WebSocket handshake session not yet delivered.
+   * @returns cookie payload value, raw session id and stored record id.
    */
-  const createSessionCookie = (req: IncomingMessage, username: string): string => {
+  const issueManagedSession = (
+    req: IncomingMessage,
+    username: string,
+    origin?: SessionOrigin,
+    expiresAtMs?: number,
+    deferred = false,
+  ): ManagedSession => {
     syncSessionSecret()
     const now = Date.now()
-    const exp = Math.floor(now / 1000) + getSessionMaxAgeSec()
-    const { sessionId } = sessions.create({
+    const nowSec = Math.floor(now / 1000)
+    const maxExp = nowSec + getSessionMaxAgeSec()
+    const exp = expiresAtMs !== undefined
+      ? Math.max(nowSec + 1, Math.min(maxExp, Math.floor(expiresAtMs / 1000)))
+      : maxExp
+    const { sessionId, record } = sessions.create({
       username,
       expiresAt: exp * 1000,
       ...describeDevice(req.headers['user-agent']),
+      ...(origin !== undefined ? { origin } : {}),
+      ...(deferred ? { deferred: true } : {}),
     })
     const payload = JSON.stringify({ u: username, e: exp, s: sessionId })
     const signature = signSession(payload)
     if (signature === undefined) throw new Error('web-auth: session signing secret is unavailable')
-    return `${Buffer.from(payload, 'utf8').toString('base64url')}.${signature}`
+    return {
+      raw: `${Buffer.from(payload, 'utf8').toString('base64url')}.${signature}`,
+      sessionId,
+      recordId: record.id,
+      expiresAt: exp * 1000,
+    }
+  }
+
+  /** Backwards-compatible cookie-only form used by login/invite/pairing flows. */
+  const createSessionCookie = (req: IncomingMessage, username: string): string =>
+    issueManagedSession(req, username).raw
+
+  interface SessionAdoption {
+    username: string
+    mode: 'legacy' | 'loopback'
+  }
+
+  type AdoptionHint = 'fetch' | 'upgrade'
+
+  /**
+   * Whether an authorized caller still lacks a ledger-backed session.
+   *
+   * A valid legacy `{u,e}` cookie can be promoted to a managed session for the
+   * same administrator; a loopback-trusted browser can be promoted for the
+   * current administrator. Managed sessions and other callers return undefined.
+   * Loopback adoption requires same-origin/browser evidence so cross-site pages
+   * cannot trigger it: `fetch` requires a same-origin browser fetch
+   * (Sec-Fetch-Mode/Site or Origin), `upgrade` a same-origin WebSocket Origin.
+   * These headers are heuristics, not identity proof — loopback trust itself is
+   * the boundary, and local scripts can forge them.
+   * @param req - incoming request.
+   * @param hint - which browser evidence to require.
+   * @returns adoption identity, or undefined when nothing should happen.
+   */
+  const adoptableSession = (req: IncomingMessage, hint: AdoptionHint): SessionAdoption | undefined => {
+    try {
+      // Detect an external auth-reset/rotation before reusing deferred sessions.
+      syncSessionSecret()
+    } catch (error) {
+      ctx.logger.warn('web-auth: session adoption skipped (ledger alignment failed): %s', error instanceof Error ? error.message : String(error))
+      return undefined
+    }
+    const identity = readSessionIdentity(req)
+    const admin = getUsername()
+    if (admin === undefined) return undefined
+    if (identity !== undefined) {
+      if (identity.id !== undefined) return undefined
+      if (identity.username !== admin) return undefined
+      return { username: identity.username, mode: 'legacy' }
+    }
+    if (!isTrustedOrigin(req)) return undefined
+    if (hint === 'fetch') {
+      const site = req.headers['sec-fetch-site']
+      const mode = req.headers['sec-fetch-mode']
+      if (typeof site === 'string') {
+        const normalized = site.trim().toLowerCase()
+        if (normalized !== 'same-origin' && normalized !== 'none') return undefined
+        if (mode !== 'cors' && mode !== 'same-origin') return undefined
+      } else if (typeof req.headers.origin !== 'string') {
+        return undefined
+      }
+      if (!isSameOriginRequest(req, startupPublicUrl(), secure ? 'https:' : undefined)) return undefined
+    } else {
+      // WebSocket handshakes from browsers always carry Origin; requiring it
+      // rejects cross-site pages and header-less local scripts.
+      if (typeof req.headers.origin !== 'string') return undefined
+      if (!isSameOriginRequest(req, startupPublicUrl(), secure ? 'https:' : undefined)) return undefined
+    }
+    return { username: admin, mode: 'loopback' }
+  }
+
+  /** Swap the request's `dsh_sid` cookie so downstream handlers see the managed identity. */
+  const replaceRequestSessionCookie = (req: IncomingMessage, raw: string): void => {
+    const existing = req.headers.cookie
+    const kept = existing === undefined
+      ? []
+      : existing.split(';').map(part => part.trim()).filter((part) => {
+        const at = part.indexOf('=')
+        return part !== '' && (at === -1 || part.slice(0, at).trim() !== SESSION_COOKIE)
+      })
+    req.headers.cookie = [...kept, `${SESSION_COOKIE}=${raw}`].join('; ')
+  }
+
+  /** Record a one-time session adoption in the event log (no cookie material). */
+  const recordSessionAdoption = (req: IncomingMessage, adoption: SessionAdoption): void => {
+    ctx.logger.info('web-auth: adopted %s session for %s (from %s)', adoption.mode, adoption.username, clientIp(req) ?? 'unknown')
+    eventLog.record({
+      source: 'auth',
+      level: 'info',
+      event: 'session_adopted',
+      message: adoption.mode === 'legacy' ? '已将旧版会话升级为受管会话' : '已将本机免登录浏览器纳入受管会话',
+      meta: { username: adoption.username, ip: clientIp(req) ?? 'unknown', mode: adoption.mode },
+    })
+  }
+
+  const adoptionKey = (req: IncomingMessage, adoption: SessionAdoption): string | undefined => {
+    if (adoption.mode === 'legacy') {
+      const raw = parseSessionCookie(req)
+      if (raw === undefined) return undefined
+      return `legacy:${createHash('sha256').update(raw).digest('hex')}`
+    }
+    const address = normalizePairingSourceIp(clientIp(req)) ?? ''
+    if (address === '') return undefined
+    const userAgent = req.headers['user-agent'] ?? ''
+    return `loopback:${address}:${createHash('sha256').update(userAgent).digest('hex')}`
+  }
+
+  const pruneDeferredAdoptions = (): void => {
+    const loopbackBlocked = getRequireLoopbackLogin()
+    for (const [key, deferred] of deferredAdoptions) {
+      if (loopbackBlocked && key.startsWith('loopback:')) {
+        deferredAdoptions.delete(key)
+        continue
+      }
+      if (sessions.validate(deferred.sessionId) === undefined) deferredAdoptions.delete(key)
+    }
+  }
+
+  /** Drop every adoption binding pointing at a revoked/replaced record. */
+  const forgetAdoptionBinding = (recordId: string): void => {
+    for (const [key, deferred] of deferredAdoptions) {
+      if (deferred.recordId === recordId) deferredAdoptions.delete(key)
+    }
+  }
+
+  /**
+   * Bind an upgrading browser to a ledger session before a cookie can be
+   * delivered (reusing the existing deferred entry when still valid).
+   * @param req - WebSocket upgrade request.
+   * @param adoption - adoption identity for this caller.
+   * @returns the deferred session, or undefined when it cannot be created.
+   */
+  const deferManagedSession = (req: IncomingMessage, adoption: SessionAdoption): DeferredAdoption | undefined => {
+    const key = adoptionKey(req, adoption)
+    if (key === undefined) return undefined
+    pruneDeferredAdoptions()
+    const existing = deferredAdoptions.get(key)
+    if (existing !== undefined) {
+      const record = sessions.validate(existing.sessionId)
+      if (record !== undefined && record.username === adoption.username) return existing
+      deferredAdoptions.delete(key)
+    }
+    try {
+      const legacyCap = adoption.mode === 'legacy' ? readSessionExpiryMs(req) : undefined
+      const created = issueManagedSession(req, adoption.username, adoption.mode, legacyCap, true)
+      const deferred: DeferredAdoption = {
+        raw: created.raw,
+        sessionId: created.sessionId,
+        recordId: created.recordId,
+      }
+      deferredAdoptions.set(key, deferred)
+      recordSessionAdoption(req, adoption)
+      return deferred
+    } catch (error) {
+      ctx.logger.warn('web-auth: deferred session adoption failed: %s', error instanceof Error ? error.message : String(error))
+      return undefined
+    }
+  }
+
+  /**
+   * Promote an eligible caller to a managed session and return its Set-Cookie
+   * value. The request cookie is updated in place so later handlers of the same
+   * request observe the managed identity. A session deferred by an earlier
+   * WebSocket upgrade is reused and its cookie delivered here.
+   * @param req - incoming request.
+   * @param hint - browser evidence required for cookie-less loopback callers.
+   * @returns the Set-Cookie header value, or undefined when not adopted.
+   */
+  const adoptManagedSession = (req: IncomingMessage, hint: AdoptionHint): string | undefined => {
+    const adoption = adoptableSession(req, hint)
+    if (adoption === undefined) return undefined
+    pruneDeferredAdoptions()
+    const key = adoptionKey(req, adoption)
+    if (key !== undefined) {
+      const deferred = deferredAdoptions.get(key)
+      if (deferred !== undefined) {
+        const record = sessions.validate(deferred.sessionId)
+        if (record !== undefined && record.username === adoption.username) {
+          // The browser now owns this cookie; keep the row across restarts
+          // instead of treating it as an undelivered handshake placeholder.
+          // Keep the key→record binding too: a browser that cannot store the
+          // cookie (or reconnects before writing it) must reuse this row
+          // instead of creating a duplicate one.
+          try {
+            if (record.deferred === true) sessions.markDelivered(record.id)
+          } catch (error) {
+            // Do not hand out a cookie whose delivered state could not be
+            // recorded; the pending binding stays available for a retry.
+            ctx.logger.warn('web-auth: failed to persist deferred session delivery: %s', error instanceof Error ? error.message : String(error))
+            return undefined
+          }
+          replaceRequestSessionCookie(req, deferred.raw)
+          return sessionCookieSet(deferred.raw, secure, sessionCookieMaxAge(record.expiresAt))
+        }
+        deferredAdoptions.delete(key)
+      }
+    }
+    try {
+      const legacyCap = adoption.mode === 'legacy' ? readSessionExpiryMs(req) : undefined
+      const created = issueManagedSession(req, adoption.username, adoption.mode, legacyCap)
+      // Remember the binding even for a direct first-time adoption: repeated
+      // cookie-less loopback requests (or an old cookie that was not replaced)
+      // must land on the same ledger row rather than minting a new one.
+      if (key !== undefined) {
+        deferredAdoptions.set(key, {
+          raw: created.raw,
+          sessionId: created.sessionId,
+          recordId: created.recordId,
+        })
+      }
+      replaceRequestSessionCookie(req, created.raw)
+      recordSessionAdoption(req, adoption)
+      return sessionCookieSet(created.raw, secure, sessionCookieMaxAge(created.expiresAt))
+    } catch (error) {
+      // Losing a ledger write must not turn a valid API request into an error;
+      // the caller simply stays unmanaged for this request.
+      ctx.logger.warn('web-auth: session adoption failed: %s', error instanceof Error ? error.message : String(error))
+      return undefined
+    }
   }
 
   interface TrackedSocket {
@@ -1030,6 +1321,90 @@ export function apply(ctx: Context, _config: Config): void {
 
   const isSessionOnline = (id: string): boolean => (sessionSockets.get(id)?.size ?? 0) > 0
 
+  /**
+   * Revoke and close every deferred session bound to the current browser
+   * identity (legacy cookie digest and/or loopback address + User-Agent).
+   * Used on logout so a browser that only reconnected its WebSocket is fully
+   * signed out rather than leaving a live tracked session behind.
+   * @param req - logout request.
+   */
+  const revokeDeferredSessionsForRequest = (req: IncomingMessage): void => {
+    const identity = readSessionIdentity(req)
+    const keys = new Set<string>()
+    if (identity !== undefined && identity.id === undefined) {
+      const key = adoptionKey(req, { username: identity.username, mode: 'legacy' })
+      if (key !== undefined) keys.add(key)
+    }
+    if (isTrustedOrigin(req)) {
+      const key = adoptionKey(req, { username: getUsername() ?? '', mode: 'loopback' })
+      if (key !== undefined) keys.add(key)
+    }
+    for (const key of keys) {
+      const deferred = deferredAdoptions.get(key)
+      if (deferred === undefined) continue
+      deferredAdoptions.delete(key)
+      try {
+        sessions.revoke(deferred.recordId)
+      } catch (error) {
+        deferredAdoptions.set(key, deferred)
+        throw error
+      }
+      forgetAdoptionBinding(deferred.recordId)
+      closeSessionConnections(deferred.recordId)
+    }
+  }
+
+  /**
+   * Drop every loopback-adopted session when "require loopback login" becomes
+   * active; while the flag is on readSessionIdentity also rejects them, so a
+   * failed ledger write cannot leave them usable.
+   */
+  const revokeLoopbackAdoptionSessions = (): void => {
+    loopbackRevocationCutoff = Math.max(loopbackRevocationCutoff, Date.now())
+    for (const record of sessions.list()) {
+      if (record.origin !== 'loopback') continue
+      // Mark first: a failed disk write must not let the row back in.
+      revokedLoopbackRecords.add(record.id)
+      try {
+        sessions.revoke(record.id)
+      } catch (error) {
+        ctx.logger.warn('web-auth: failed to revoke loopback session: %s', error instanceof Error ? error.message : String(error))
+      }
+      forgetAdoptionBinding(record.id)
+      closeSessionConnections(record.id)
+    }
+    for (const [key, deferred] of [...deferredAdoptions]) {
+      if (!key.startsWith('loopback:')) continue
+      deferredAdoptions.delete(key)
+      try {
+        sessions.revoke(deferred.recordId)
+      } catch (error) {
+        ctx.logger.warn('web-auth: failed to revoke deferred loopback session: %s', error instanceof Error ? error.message : String(error))
+      }
+      closeSessionConnections(deferred.recordId)
+    }
+  }
+
+  /**
+   * Drop legacy-cookie rows that only ever existed as a WebSocket handshake
+   * placeholder. The deferred map is process memory, so after a restart such a
+   * row can no longer be matched to the browser's old cookie; leaving it would
+   * produce a duplicate offline device next to the re-adopted one. The old
+   * cookie itself stays valid and the browser re-adopts on its next handshake.
+   */
+  const revokePendingLegacyDeferredSessions = (): void => {
+    for (const record of sessions.list()) {
+      if (record.origin !== 'legacy' || record.deferred !== true) continue
+      try {
+        sessions.revoke(record.id)
+      } catch (error) {
+        ctx.logger.warn('web-auth: failed to revoke pending legacy session: %s', error instanceof Error ? error.message : String(error))
+      }
+      forgetAdoptionBinding(record.id)
+      closeSessionConnections(record.id)
+    }
+  }
+
   // Align the ledger only after the helpers referenced by a rotation-triggered
   // cleanup are initialised (syncSessionSecret is also called by the helpers
   // above at request time, which is always after this point).
@@ -1040,6 +1415,22 @@ export function apply(ctx: Context, _config: Config): void {
     // startup; the in-memory state is already cleared and session creation
     // will keep reporting write failures instead of issuing untracked cookies.
     ctx.logger.warn('web-auth: failed to align session ledger with the signing secret: %s', error instanceof Error ? error.message : String(error))
+  }
+  // Passive loopback rows are cheap to recreate (the browser re-adopts on its
+  // next handshake or panel open) and must never outlive a restart: drop any
+  // left over from a previous run, whether or not the exemption is on. A
+  // failed ledger write must not abort plugin activation; the rows remain
+  // rejectable through `readSessionIdentity` while the loopback switch is on,
+  // and startup tries again next time.
+  try {
+    revokeLoopbackAdoptionSessions()
+  } catch (error) {
+    ctx.logger.warn('web-auth: failed to prune loopback sessions at startup: %s', error instanceof Error ? error.message : String(error))
+  }
+  try {
+    revokePendingLegacyDeferredSessions()
+  } catch (error) {
+    ctx.logger.warn('web-auth: failed to prune pending legacy sessions at startup: %s', error instanceof Error ? error.message : String(error))
   }
 
   /** Advertised root, if the startup supplied `--public-url`. */
@@ -1202,8 +1593,14 @@ export function apply(ctx: Context, _config: Config): void {
         // is trusted without any cookie, so it is authorized but not signed
         // in — "退出登录" has nothing to revoke there, and the tab has to say
         // so instead of showing a signed-in identity.
-        const session = validateSessionCookie(req)
+        const identity = readSessionIdentity(req)
         const trusted = isTrustedOrigin(req)
+        // A loopback-adopted session is a passive device record: while loopback
+        // trust is active it must not turn "本机地址免登录" into "当前登录", and
+        // must not offer a logout that loopback trust would immediately undo.
+        const record = identity?.id !== undefined ? sessions.get(identity.id) : undefined
+        const passiveLoopback = trusted && record?.origin === 'loopback'
+        const session = identity !== undefined && !passiveLoopback ? identity.username : undefined
         const authenticated = session !== undefined || trusted
         // A session names its own user. A trusted caller holding none gets the
         // stored admin name — that is the account that exists, not an identity
@@ -1515,17 +1912,30 @@ export function apply(ctx: Context, _config: Config): void {
         // native cookie alone cannot restore access — our wrapper rejects
         // any request without a valid `dsh_sid` — but clearing it keeps the
         // browser consistent with the signed-out state.
-        const identity = readSessionIdentity(req)
-        if (identity?.id !== undefined) {
-          try {
+        let identity: SessionIdentity | undefined
+        let revokedManaged = false
+        try {
+          // An external auth-reset does not run through this process; align
+          // first so deferred sessions and sockets from the old secret are
+          // dropped before deciding what this logout request still owns.
+          syncSessionSecret()
+          identity = readSessionIdentity(req)
+          if (identity?.id !== undefined) {
             sessions.revoke(identity.id)
-          } catch (error) {
-            ctx.logger.warn('web-auth: failed to persist session revocation on logout: %s', error instanceof Error ? error.message : String(error))
-            jsonResponse(res, 500, { error: '退出登录失败，请重试' })
-            return
+            forgetAdoptionBinding(identity.id)
+            revokedManaged = true
           }
-          closeSessionConnections(identity.id)
+          // A browser whose legacy cookie only upgraded on a WebSocket
+          // handshake still owns a deferred session; logout must revoke and
+          // close it even though the request itself carries no managed id.
+          revokeDeferredSessionsForRequest(req)
+        } catch (error) {
+          if (revokedManaged && identity?.id !== undefined) closeSessionConnections(identity.id)
+          ctx.logger.warn('web-auth: failed to persist session revocation on logout: %s', error instanceof Error ? error.message : String(error))
+          jsonResponse(res, 500, { error: '退出登录失败，请重试' })
+          return
         }
+        if (identity?.id !== undefined) closeSessionConnections(identity.id)
         const cookies = [sessionCookieClear(secure)]
         const nativeClear = clearBrowserCookie(req, secure)
         if (nativeClear !== undefined) cookies.push(nativeClear)
@@ -1783,6 +2193,23 @@ export function apply(ctx: Context, _config: Config): void {
             })
             jsonResponse(res, 400, { error: '请先注册管理员账号，再开启强制登录' })
             return
+          }
+          if (requireLoopbackLogin) {
+            try {
+              revokeLoopbackAdoptionSessions()
+            } catch (error) {
+              // The switch is already on, so loopback-origin rows are rejected
+              // by readSessionIdentity regardless; report the persisted-policy
+              // success and retry the cleanup on the next activation/policy call.
+              ctx.logger.warn('web-auth: loopback session revocation incomplete: %s', error instanceof Error ? error.message : String(error))
+              eventLog.record({
+                source: 'policy',
+                level: 'warn',
+                event: 'policy_loopback_revoke_failed',
+                message: '开启本机强制登录后清理旧的本机会话失败',
+                meta: { ip: clientIp(req) ?? 'unknown', reason: error instanceof Error ? error.message : String(error) },
+              })
+            }
           }
           ctx.logger.info('web-auth: requireLoopbackLogin set to %s (from %s)', requireLoopbackLogin, clientIp(req) ?? 'unknown')
           eventLog.record({
@@ -2237,11 +2664,11 @@ export function apply(ctx: Context, _config: Config): void {
         const minted = await mintBrowserCookie(req, secure)
         if (minted !== undefined) {
           // Only ever bounce to a path on this origin. An absolute-form
-          // request target (`GET http://host/...`, `GET //host/...`) must
-          // not turn the mint into an open redirect — the 303 era carried
-          // that hole in its Location header, so guard both branches.
+          // request target (`GET http://host/...`, `GET //host/...`, or a
+          // backslash-normalized `/\host/...`) must not turn the bounce into
+          // an open redirect — guard all forms.
           const target = req.url ?? '/'
-          const url = target.startsWith('/') && !target.startsWith('//') ? target : '/'
+          const url = target.startsWith('/') && !target.startsWith('//') && !target.includes('\\') ? target : '/'
           if (isPageNavigation(req)) {
             // 200 bounce, never a 3xx: see `mintBounceDocument`.
             res.writeHead(200, {
@@ -2369,14 +2796,20 @@ export function apply(ctx: Context, _config: Config): void {
         socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n')
         return
       }
-      // Upgrade responses cannot carry a Set-Cookie mid-handshake; the
-      // browser issues the WS request after the page (and its minting hop)
-      // completed, so the native cookie is already in place.
+      // Upgrade responses cannot carry a Set-Cookie mid-handshake. A legacy
+      // cookie or trusted loopback browser still gets a ledger session now
+      // (deferred), so its socket is tracked and the next HTTP request can
+      // receive the matching cookie without creating a duplicate session.
+      let trackedSessionId = identity?.id
+      if (trackedSessionId === undefined) {
+        const adoption = adoptableSession(req, 'upgrade')
+        if (adoption !== undefined) trackedSessionId = deferManagedSession(req, adoption)?.recordId
+      }
       // Trailing `peer` (0.2.3+) is forwarded: the stream mux hands it to the
       // API gateway, which needs it to authorize the tunnel. Dropping it left
       // the SPA logging in and then sitting on "Reconnecting".
       const result = originalHandler(req, socket, head, ...rest)
-      if (identity?.id !== undefined) trackSessionSocket(identity.id, socket)
+      if (trackedSessionId !== undefined) trackSessionSocket(trackedSessionId, socket)
       return result
     }
   }
@@ -2718,6 +3151,11 @@ export function apply(ctx: Context, _config: Config): void {
           }
           try {
             syncSessionSecret()
+            // A legacy cookie or a trusted loopback browser opening this tab
+            // is promoted now, so the device list is never blank for an
+            // already-signed-in browser. Only browser fetches (Sec-Fetch-*)
+            // adopt cookie-less loopback callers; scripts stay unmanaged.
+            const adoption = adoptManagedSession(req, 'fetch')
             const current = readSessionIdentity(req)
             const records = sessions.list()
             const devices = [
@@ -2727,6 +3165,7 @@ export function apply(ctx: Context, _config: Config): void {
               id: record.id,
               ...(record.browser !== undefined ? { browser: record.browser } : {}),
               ...(record.platform !== undefined ? { platform: record.platform } : {}),
+              ...(record.origin !== undefined ? { origin: record.origin } : {}),
               current: record.id === current?.id,
               online: isSessionOnline(record.id),
               createdAt: record.createdAt,
@@ -2737,8 +3176,12 @@ export function apply(ctx: Context, _config: Config): void {
               ...(publicUrl !== undefined ? { publicUrl } : {}),
               inviteTtlMs: LOGIN_INVITE_TTL_MS,
               currentManaged: current?.id !== undefined,
+              adopted: adoption !== undefined,
               devices,
-            }, { 'cache-control': 'no-store' })
+            }, {
+              'cache-control': 'no-store',
+              ...(adoption !== undefined ? { 'set-cookie': adoption } : {}),
+            })
           } catch (error) {
             reportRemoteAccessError(res, '读取远程访问状态失败', error)
           }
@@ -2814,6 +3257,11 @@ export function apply(ctx: Context, _config: Config): void {
               jsonResponse(res, 409, { error: '不能在设备管理中退出当前会话，请使用退出登录' })
               return
             }
+            const target = sessions.get(id)
+            if (target?.origin === 'loopback') {
+              jsonResponse(res, 409, { error: '本机免登录设备不能在此退出；如需强制本机登录，请开启「本机登录校验」' })
+              return
+            }
             let removed: boolean
             try {
               removed = sessions.revoke(id)
@@ -2826,6 +3274,7 @@ export function apply(ctx: Context, _config: Config): void {
               jsonResponse(res, 404, { error: '设备会话不存在或已退出' })
               return
             }
+            forgetAdoptionBinding(id)
             closeSessionConnections(id)
             ctx.logger.info('web-auth: another device session revoked (from %s)', clientIp(req) ?? 'unknown')
             eventLog.record({

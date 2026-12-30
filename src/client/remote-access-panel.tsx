@@ -15,6 +15,7 @@ interface RemoteDevice {
   id: string
   browser?: string
   platform?: string
+  origin?: string
   current: boolean
   online: boolean
   createdAt: number
@@ -25,6 +26,7 @@ interface RemoteAccessState {
   publicUrl?: string
   inviteTtlMs: number
   currentManaged: boolean
+  adopted?: boolean
   devices: RemoteDevice[]
 }
 
@@ -205,6 +207,7 @@ function Notice({ notice }: { notice: AccessNoticeState | undefined }): ReactEle
  */
 export function RemoteAccessPanel({ active, registrationPending }: Props): ReactElement {
   const [data, setData] = useState<RemoteAccessState | undefined>(undefined)
+  const [adopted, setAdopted] = useState(false)
   const [loadError, setLoadError] = useState<string | undefined>(undefined)
   const [reloadToken, setReloadToken] = useState(0)
   const [invite, setInvite] = useState<InviteState | undefined>(undefined)
@@ -259,6 +262,7 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
         const next = await res.json() as RemoteAccessState
         if (cancelled) return
         setData(next)
+        setAdopted(next.adopted === true)
         setLoadError(undefined)
       } catch (error) {
         if (cancelled) return
@@ -765,63 +769,77 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
                       </div>
                     </div>
                   )
-                : data.devices.map(device => (
-                    <div key={device.id} className="dsh-wsa-row">
-                      <div className="dsh-wsa-row-body">
-                        <div className="dsh-wsa-device-title">
-                          <span className="dsh-wsa-row-label">{deviceLabel(device)}</span>
-                          {device.current && <span className="dsh-wsa-tag dsh-wsa-tag--current">当前设备</span>}
-                          <span className={`dsh-wsa-tag ${device.online ? 'dsh-wsa-tag--online' : 'dsh-wsa-tag--offline'}`}>
-                            {device.online ? '在线' : '离线'}
-                          </span>
+                : data.devices.map((device) => {
+                    const loopback = device.origin === 'loopback'
+                    return (
+                      <div key={device.id} className="dsh-wsa-row">
+                        <div className="dsh-wsa-row-body">
+                          <div className="dsh-wsa-device-title">
+                            <span className="dsh-wsa-row-label">{deviceLabel(device)}</span>
+                            {device.current && <span className="dsh-wsa-tag dsh-wsa-tag--current">当前设备</span>}
+                            {loopback && <span className="dsh-wsa-tag dsh-wsa-tag--loopback">本机免登录</span>}
+                            <span className={`dsh-wsa-tag ${device.online ? 'dsh-wsa-tag--online' : 'dsh-wsa-tag--offline'}`}>
+                              {device.online ? '在线' : '离线'}
+                            </span>
+                          </div>
+                          <p className="dsh-wsa-row-desc">
+                            {device.current ? '当前浏览器' : loopback ? '本机浏览器' : '其他设备'} · 最近登录 {formatTime(device.createdAt)} · 到期 {formatTime(device.expiresAt)}
+                          </p>
                         </div>
-                        <p className="dsh-wsa-row-desc">
-                          {device.current ? '当前浏览器' : '其他设备'} · 最近登录 {formatTime(device.createdAt)} · 到期 {formatTime(device.expiresAt)}
-                        </p>
-                      </div>
-                      <div className="dsh-wsa-row-control">
-                        {!device.current && (
-                          confirmingDevice === device.id
-                            ? (
-                                <span className="dsh-wsa-btn-group">
+                        <div className="dsh-wsa-row-control">
+                          {!device.current && !loopback && (
+                            confirmingDevice === device.id
+                              ? (
+                                  <span className="dsh-wsa-btn-group">
+                                    <button
+                                      type="button"
+                                      className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
+                                      aria-label={`取消退出 ${deviceLabel(device)}`}
+                                      onClick={() => setConfirmingDevice(undefined)}
+                                    >
+                                      取消
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="dsh-wsa-btn dsh-wsa-btn--danger dsh-wsa-btn--sm"
+                                      aria-label={`确认退出 ${deviceLabel(device)}`}
+                                      disabled={busy !== null}
+                                      onClick={() => { void revokeDevice(device) }}
+                                    >
+                                      确认退出
+                                    </button>
+                                  </span>
+                                )
+                              : (
                                   <button
                                     type="button"
-                                    className="dsh-wsa-btn dsh-wsa-btn--outline dsh-wsa-btn--sm"
-                                    aria-label={`取消退出 ${deviceLabel(device)}`}
-                                    onClick={() => setConfirmingDevice(undefined)}
-                                  >
-                                    取消
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="dsh-wsa-btn dsh-wsa-btn--danger dsh-wsa-btn--sm"
-                                    aria-label={`确认退出 ${deviceLabel(device)}`}
+                                    className="dsh-wsa-btn dsh-wsa-btn--danger-outline dsh-wsa-btn--sm"
+                                    aria-label={`退出 ${deviceLabel(device)} 的登录`}
                                     disabled={busy !== null}
-                                    onClick={() => { void revokeDevice(device) }}
+                                    onClick={() => setConfirmingDevice(device.id)}
                                   >
-                                    确认退出
+                                    退出登录
                                   </button>
-                                </span>
-                              )
-                            : (
-                                <button
-                                  type="button"
-                                  className="dsh-wsa-btn dsh-wsa-btn--danger-outline dsh-wsa-btn--sm"
-                                  aria-label={`退出 ${deviceLabel(device)} 的登录`}
-                                  disabled={busy !== null}
-                                  onClick={() => setConfirmingDevice(device.id)}
-                                >
-                                  退出登录
-                                </button>
-                              )
-                        )}
+                                )
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    )
+                  })}
             </div>
+            {adopted && (
+              <p className="dsh-wsa-row-hint">
+                已将当前浏览器纳入会话管理；如在线状态未更新，请刷新页面。
+              </p>
+            )}
+            {data.devices.some(device => device.origin === 'loopback') && (
+              <p className="dsh-wsa-row-hint">
+                标有「本机免登录」的设备不会在此退出；如需强制本机登录，请到「账号与安全」开启「本机登录校验」。
+              </p>
+            )}
             {!data.currentManaged && (
               <p className="dsh-wsa-row-hint">
-                当前浏览器的会话不是受管会话（本机免登录或旧版会话）；重新登录后可在此管理或退出本设备。
+                当前浏览器的会话尚未纳入受管范围；刷新页面或重新登录后可在此管理或退出本设备。
               </p>
             )}
           </section>

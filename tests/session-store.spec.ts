@@ -93,6 +93,48 @@ describe('SessionLedger', () => {
     expect(reopened.validate(first.sessionId)).toBeUndefined()
   })
 
+  it('persists the deferred marker and clears it once the cookie is delivered', () => {
+    const now = 1_000_000
+    const ledger = new SessionLedger(file, { now: () => now })
+    ledger.setSecretFingerprint('fp1')
+    const created = ledger.create({
+      username: 'admin',
+      expiresAt: now + 60_000,
+      origin: 'legacy',
+      deferred: true,
+    })
+    expect(ledger.validate(created.sessionId)).toMatchObject({ origin: 'legacy', deferred: true })
+
+    const reopened = new SessionLedger(file, { now: () => now })
+    expect(reopened.validate(created.sessionId)?.deferred).toBe(true)
+    expect(reopened.markDelivered(created.record.id)).toBe(true)
+    expect(reopened.validate(created.sessionId)?.deferred).toBeUndefined()
+    // Idempotent: a row that is already delivered is left alone.
+    expect(reopened.markDelivered(created.record.id)).toBe(false)
+
+    const reopenedAgain = new SessionLedger(file, { now: () => now })
+    expect(reopenedAgain.validate(created.sessionId)).toMatchObject({ username: 'admin' })
+    expect(reopenedAgain.validate(created.sessionId)?.deferred).toBeUndefined()
+  })
+
+  it('rolls back the deferred marker when delivery cannot be persisted', () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return
+    const now = 1_000_000
+    const ledger = new SessionLedger(file, { now: () => now })
+    ledger.setSecretFingerprint('fp1')
+    const created = ledger.create({ username: 'admin', expiresAt: now + 60_000, origin: 'legacy', deferred: true })
+    const originalMode = statSync(dir).mode & 0o777
+    try {
+      chmodSync(dir, 0o500)
+      expect(() => ledger.markDelivered(created.record.id)).toThrow()
+      expect(ledger.validate(created.sessionId)?.deferred).toBe(true)
+    } finally {
+      chmodSync(dir, originalMode)
+    }
+    expect(ledger.markDelivered(created.record.id)).toBe(true)
+    expect(ledger.validate(created.sessionId)?.deferred).toBeUndefined()
+  })
+
   it('rolls back an in-memory revocation when the ledger cannot be written', () => {
     if (process.platform === 'win32' || process.getuid?.() === 0) return
     let now = 1_000_000

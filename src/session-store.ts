@@ -9,8 +9,10 @@
  * is therefore revocable per device.
  *
  * A cookie with no id is a legacy session from before the ledger existed and
- * remains accepted until its own signed expiry. Legacy sessions are not
- * listed and cannot be revoked individually.
+ * remains accepted until its own signed expiry. Legacy sessions enter this
+ * ledger only through the controlled adoption paths in `auth.ts`; a row marked
+ * `deferred` is a WebSocket handshake placeholder whose cookie has not reached
+ * the browser yet and is pruned on the next activation.
  *
  * The file is a sibling of the credential file (`web-auth-sessions.json` by
  * default), written atomically with mode 0600. Loading a damaged file yields
@@ -42,6 +44,14 @@ export interface SessionDevice {
   platform?: string
 }
 
+/**
+ * How a session entered the ledger when it was not a normal password/invite/
+ * pairing login. Legacy sessions replaced an old `{u,e}` cookie; loopback
+ * sessions were adopted for an implicitly trusted local browser and remain
+ * passive while loopback trust is active.
+ */
+export type SessionOrigin = 'legacy' | 'loopback'
+
 /** One device-bound login session. */
 export interface SessionRecord {
   /** SHA-256 digest of the raw cookie session id. */
@@ -51,6 +61,12 @@ export interface SessionRecord {
   expiresAt: number
   browser?: string
   platform?: string
+  origin?: SessionOrigin
+  /**
+   * True while an adopted session only exists because a WebSocket handshake
+   * was tracked; its cookie has not been delivered to the browser yet.
+   */
+  deferred?: boolean
 }
 
 /** Options for {@link SessionLedger}. */
@@ -182,6 +198,8 @@ export class SessionLedger {
         expiresAt: candidate.expiresAt,
         ...(typeof candidate.browser === 'string' && candidate.browser !== '' ? { browser: candidate.browser } : {}),
         ...(typeof candidate.platform === 'string' && candidate.platform !== '' ? { platform: candidate.platform } : {}),
+        ...(candidate.origin === 'legacy' || candidate.origin === 'loopback' ? { origin: candidate.origin } : {}),
+        ...(candidate.deferred === true ? { deferred: true } : {}),
       }
       this.records.set(record.id, record)
     }
@@ -259,7 +277,14 @@ export class SessionLedger {
    * @param input - owning username, absolute expiry and display fields.
    * @returns the raw cookie session id and its stored record.
    */
-  create(input: { username: string; expiresAt: number; browser?: string; platform?: string }): {
+  create(input: {
+    username: string
+    expiresAt: number
+    browser?: string
+    platform?: string
+    origin?: SessionOrigin
+    deferred?: boolean
+  }): {
     sessionId: string
     record: SessionRecord
   } {
@@ -273,6 +298,8 @@ export class SessionLedger {
       expiresAt: input.expiresAt,
       ...(input.browser !== undefined ? { browser: input.browser } : {}),
       ...(input.platform !== undefined ? { platform: input.platform } : {}),
+      ...(input.origin !== undefined ? { origin: input.origin } : {}),
+      ...(input.deferred === true ? { deferred: true } : {}),
     }
     this.records.set(record.id, record)
     this.prune(now)
@@ -293,6 +320,47 @@ export class SessionLedger {
   validate(sessionId: string): SessionRecord | undefined {
     const record = this.records.get(sessionRecordId(sessionId))
     if (record === undefined || record.expiresAt <= this.now()) return undefined
+    return { ...record }
+  }
+
+  /**
+   * Mark a deferred session as delivered (its cookie has reached the browser)
+   * and persist the change. Used when the access panel reuses a session first
+   * created during a WebSocket handshake.
+   * @param id - stored record id.
+   * @returns true when a deferred record was updated.
+   */
+  markDelivered(id: string): boolean {
+    const record = this.records.get(id)
+    if (record === undefined || record.deferred !== true) return false
+    delete record.deferred
+    try {
+      this.save()
+    } catch (error) {
+      record.deferred = true
+      throw error
+    }
+    return true
+  }
+
+  /**
+   * Read one live record by its stored id.
+   * @param id - stored record id (SHA-256 digest).
+   * @returns a copy of the record, or undefined when absent or expired.
+   */
+  get(id: string): SessionRecord | undefined {
+    const record = this.records.get(id)
+    if (record === undefined) return undefined
+    if (record.expiresAt <= this.now()) {
+      this.records.delete(id)
+      try {
+        this.save()
+      } catch {
+        // Expiry is already enforced in memory; a failed prune write only
+        // leaves a stale row on disk until the next successful save.
+      }
+      return undefined
+    }
     return { ...record }
   }
 
