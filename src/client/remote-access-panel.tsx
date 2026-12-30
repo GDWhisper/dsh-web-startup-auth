@@ -94,6 +94,25 @@ function deviceLabel(device: RemoteDevice): string {
   return '未知设备'
 }
 
+/** Device fields used by the row's secondary line. */
+export type DeviceMetaInput = Pick<RemoteDevice, 'current' | 'origin' | 'createdAt' | 'expiresAt'>
+
+/**
+ * Secondary line of a device row. A loopback-adopted row's ledger record
+ * carries the lifetime of its `dsh_sid` cookie, but that cookie does not bound
+ * the implicit loopback trust: when it expires the browser is adopted again on
+ * its next handshake while loopback login stays off. Printing that date on a
+ * 「本机免登录」 row would therefore claim an expiry that does not exist, and
+ * `createdAt` is an adoption timestamp rather than a login.
+ */
+export function deviceMeta(device: DeviceMetaInput, format: (ms: number) => string = formatTime): string {
+  const who = device.current ? '当前浏览器' : device.origin === 'loopback' ? '本机浏览器' : '其他设备'
+  if (device.origin === 'loopback') {
+    return `${who} · 记录于 ${format(device.createdAt)} · 免登录不设到期时间`
+  }
+  return `${who} · 最近登录 ${format(device.createdAt)} · 到期 ${format(device.expiresAt)}`
+}
+
 /** Display a pairing code in two groups, matching the login page. */
 function formatPairingCode(code: string): string {
   return code.length === 8 ? `${code.slice(0, 4)} ${code.slice(4)}` : code
@@ -782,9 +801,7 @@ export function RemoteAccessPanel({ active, registrationPending }: Props): React
                               {device.online ? '在线' : '离线'}
                             </span>
                           </div>
-                          <p className="dsh-wsa-row-desc">
-                            {device.current ? '当前浏览器' : loopback ? '本机浏览器' : '其他设备'} · 最近登录 {formatTime(device.createdAt)} · 到期 {formatTime(device.expiresAt)}
-                          </p>
+                          <p className="dsh-wsa-row-desc">{deviceMeta(device)}</p>
                         </div>
                         <div className="dsh-wsa-row-control">
                           {!device.current && !loopback && (

@@ -57,7 +57,7 @@
 - 访问地址取 `publicUrl`（`webStartup.publicUrl`），否则当前 `window.location.origin`；回环/通配 host 禁用生成邀请并提示改用局域网 IP 或 `--public-url`；`http:` 显示明文传输警告。
 - 生成邀请后展示 `QRCodeSVG`（`qrcode.react` 是 devDependency，打进 `lib/client.js`，QR 固定白底黑码便于深色主题扫码）与链接；链接 = `<base>login#invite=<token>`；倒计时按服务端 `ttlMs` 在本地计算，状态只在 React state，不写 storage；过期自动清除并提示重新生成。
 - 复制使用 `navigator.clipboard`，失败回退 `textarea + execCommand`。
-- 设备列表第 1 行是当前设备（不进确认退出流程），其余设备需两次点击确认；撤销成功显示提示并立即刷新。`origin === 'loopback'` 的行显示「本机免登录」标签、副文案为「本机浏览器」且不提供退出按钮；列表下方提示需到「账号与安全」开启「本机登录校验」才能强制本机退出。`currentManaged: false` 时提示当前浏览器尚未纳入受管范围，刷新页面或重新登录后可管理。纳管响应 `adopted: true` 时显示一次提示（下次轮询看到 `adopted: false` 即消失）。
+- 设备列表第 1 行是当前设备（不进确认退出流程），其余设备需两次点击确认；撤销成功显示提示并立即刷新。普通会话的副文案为「当前浏览器/其他设备 · 最近登录 <时间> · 到期 <时间>」；`origin === 'loopback'` 的行显示「本机免登录」标签、副文案为「当前浏览器/本机浏览器 · 记录于 <纳管时间> · 免登录不设到期时间」且不提供退出按钮——账本里那条记录确实带着 `dsh_sid` cookie 的到期时间，但本机免登录由回环信任决定，cookie 到期后仍会自动重新纳管，因此不把该日期展示给用户；列表下方提示需到「账号与安全」开启「本机登录校验」才能强制本机退出。`currentManaged: false` 时提示当前浏览器尚未纳入受管范围，刷新页面或重新登录后可管理。纳管响应 `adopted: true` 时显示一次提示（下次轮询看到 `adopted: false` 即消失）。
 - 地址、邀请、设备各自有短时提示（`NOTICE_MS`，错误/成功/信息三种）。
 
 **不是本轮覆盖的**：按浏览器配置指纹合并设备（Device Hub 设备身份融合）、多语言 UI、启动 token 登录链接（进程级可复用凭据，刻意不复制）。完整对照、官方协议参数与补齐顺序见 `official-remote-connection-gaps.md`。`--public-url` 的主机是否已加入 `--trusted-host` 不由本页校验；配错时另一台设备在打开 `/login` 时会被上游信任围栏拒绝。
