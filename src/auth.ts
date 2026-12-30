@@ -1377,6 +1377,8 @@ export function apply(ctx: Context, _config: Config): void {
 
   // Optional injection: never alter `export const inject` or `cordis.patch.yml`.
   if (typeof (ctx as unknown as { inject?: unknown }).inject === 'function') {
+    let fallbackDetach: (() => void) | undefined
+    let fallbackRegistered = false
     ;(ctx as unknown as {
       inject: (
         deps: readonly string[],
@@ -1388,7 +1390,15 @@ export function apply(ctx: Context, _config: Config): void {
       if (typeof scope.effect === 'function') {
         scope.effect(() => detach, 'web-auth: deviceHub bridge')
       } else {
-        ctx.effect(() => detach, 'web-auth: deviceHub bridge')
+        fallbackDetach?.()
+        fallbackDetach = detach
+        if (!fallbackRegistered) {
+          fallbackRegistered = true
+          ctx.effect(() => () => {
+            fallbackDetach?.()
+            fallbackDetach = undefined
+          }, 'web-auth: deviceHub bridge')
+        }
       }
     })
   }
@@ -1655,6 +1665,7 @@ export function apply(ctx: Context, _config: Config): void {
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'accept-ch': BROWSER_DEVICE_HINTS,
+        'vary': 'Accept-Language, X-DSH-Locale',
       })
       res.end(renderLoginPageHtml(resolveRequestLocale(req.headers)))
     },
@@ -2629,7 +2640,7 @@ export function apply(ctx: Context, _config: Config): void {
     // Browsers only emit high-entropy Client Hints over secure contexts
     // (HTTPS or localhost); plain HTTP LAN requests still fall back to UA.
     const acceptChMeta = `<meta http-equiv="Accept-CH" content="${BROWSER_DEVICE_HINTS}">`
-    if (/<\/head>/i.test(html) && !/<meta\b[^>]*http-equiv\s*=\s*["']?accept-ch["']?/i.test(html)) {
+    if (/<\/head>/i.test(html) && !/<meta\b[^>]*\shttp-equiv\s*=\s*(?:"accept-ch"|'accept-ch'|accept-ch(?=\s|\/?>))/i.test(html)) {
       html = html.replace(/<\/head>/i, match => `${acceptChMeta}${match}`)
     }
     const script = `<script>

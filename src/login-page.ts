@@ -485,13 +485,30 @@ export const LOGIN_PAGE_HTML = `<!DOCTYPE html>
           errLoginFailed: '登录失败，请重试'
         }
       }
-      var browserLang = ''
+      var uiLocale = ''
       try {
-        browserLang = (navigator.language || (navigator.languages && navigator.languages[0]) || '').toLowerCase()
+        var candidates = []
+        if (navigator.language) candidates.push(navigator.language)
+        if (navigator.languages && navigator.languages.length) {
+          for (var li = 0; li < navigator.languages.length; li++) candidates.push(navigator.languages[li])
+        }
+        for (var ci = 0; ci < candidates.length; ci++) {
+          var tag = String(candidates[ci] || '').toLowerCase()
+          if (tag.indexOf('zh') === 0) { uiLocale = 'zh'; break }
+          if (tag.indexOf('en') === 0) { uiLocale = 'en'; break }
+        }
       } catch (error) {
-        browserLang = ''
+        uiLocale = ''
       }
-      var uiLocale = browserLang.indexOf('zh') === 0 ? 'zh' : 'en'
+      if (!uiLocale) {
+        var serverLang = ''
+        try {
+          serverLang = (document.documentElement.lang || '').toLowerCase()
+        } catch (error) {
+          serverLang = ''
+        }
+        uiLocale = serverLang.indexOf('zh') === 0 ? 'zh' : 'en'
+      }
       var copy = LOCALE_DICTS[uiLocale]
       try {
         document.documentElement.lang = copy.htmlLang

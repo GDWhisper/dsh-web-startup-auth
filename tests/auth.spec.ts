@@ -4114,11 +4114,17 @@ describe('i18n and Device Hub integration boundaries', () => {
     const zh = await run({ 'accept-language': 'zh-CN,zh;q=0.9' })
     expect(zh.statusCode).toBe(200)
     expect(zh.headers['accept-ch']).toContain('Sec-CH-UA-Model')
+    expect(String(zh.headers.vary)).toContain('Accept-Language')
+    expect(String(zh.headers.vary)).toContain('X-DSH-Locale')
     expect(zh.body).toContain('<html lang="zh-CN">')
 
     const en = await run({ 'accept-language': 'en-US,en;q=0.9' })
     expect(en.statusCode).toBe(200)
     expect(en.body).toContain('<html lang="en">')
+
+    const fallback = await run({})
+    expect(fallback.statusCode).toBe(200)
+    expect(fallback.body).toContain('<html lang="zh-CN">')
   })
 
   it('injects Accept-CH meta case-insensitively without duplicating existing tags', () => {
@@ -4148,16 +4154,27 @@ describe('i18n and Device Hub integration boundaries', () => {
     expect(taps.length).toBeGreaterThan(0)
     const tappedUpper = taps[0]!('<html><HEAD><title>t</title></HEAD><body></body></html>')
     expect(tappedUpper).toContain('<meta http-equiv="Accept-CH"')
+    expect(tappedUpper).toContain('</HEAD>')
 
     const already = '<html><head><meta http-equiv="accept-ch" content="Sec-CH-UA-Model"></head><body></body></html>'
     const tappedAgain = taps[0]!(already)
     expect(tappedAgain.match(/http-equiv=["']?accept-ch/gi)).toHaveLength(1)
+
+    const unquoted = '<html><head><meta http-equiv=accept-ch content="Sec-CH-UA-Model"></head><body></body></html>'
+    expect(taps[0]!(unquoted).match(/http-equiv=["']?accept-ch/gi)).toHaveLength(1)
+
+    const lifetime = '<html><head><meta http-equiv="accept-ch-lifetime" content="86400"></head><body></body></html>'
+    expect(taps[0]!(lifetime)).toContain('<meta http-equiv="Accept-CH"')
+
+    const dataAttr = '<html><head><meta data-http-equiv="accept-ch" content="x"></head><body></body></html>'
+    expect(taps[0]!(dataAttr)).toContain('<meta http-equiv="Accept-CH"')
   })
 
-  it('falls back to ctx.effect for deviceHub detach when inject scope lacks effect', () => {
+  it('manages deviceHub detach via scope.effect when available and via a single ctx.effect slot otherwise', () => {
     const cleanups: Array<() => unknown> = []
-    let logoutUnregistered = false
-    let injectCb: ((scope: { deviceHub?: unknown; connection?: unknown }) => void) | undefined
+    let bridgeEffectRegistrations = 0
+    const unregistered: string[] = []
+    let injectCb: ((scope: { deviceHub?: unknown; connection?: unknown; effect?: (cb: () => () => void, label?: string) => void }) => void) | undefined
     const webServer = {
       host: '0.0.0.0',
       port: 3080,
@@ -4173,7 +4190,8 @@ describe('i18n and Device Hub integration boundaries', () => {
     const ctx = {
       get: (key: string) => (key === 'webStartup' ? { trustedHosts: [] } : undefined),
       provide: () => {},
-      effect: (fn: () => unknown) => {
+      effect: (fn: () => unknown, label?: string) => {
+        if (label === 'web-auth: deviceHub bridge') bridgeEffectRegistrations += 1
         const result = fn()
         if (typeof result === 'function') cleanups.push(result as () => unknown)
       },
@@ -4187,18 +4205,35 @@ describe('i18n and Device Hub integration boundaries', () => {
     apply(ctx, {})
     expect(injectCb).toBeDefined()
 
+    const makeHub = (name: string) => ({
+      bind: () => () => {},
+      pending: () => () => {},
+      registerLogoutProvider: () => () => { unregistered.push(name) },
+    })
+    const connection = {
+      createPeer: () => ({ id: 'p1', signal: new AbortController().signal, dispose: () => {} }),
+    }
+
+    // Primary path: scope.effect owns detachment directly.
+    const scopeCleanups: Array<() => unknown> = []
     injectCb!({
-      deviceHub: {
-        bind: () => () => {},
-        pending: () => () => {},
-        registerLogoutProvider: () => () => { logoutUnregistered = true },
-      },
-      connection: {
-        createPeer: () => ({ id: 'p1', signal: new AbortController().signal, dispose: () => {} }),
+      deviceHub: makeHub('scoped'),
+      connection,
+      effect: (cb) => {
+        const result = cb()
+        if (typeof result === 'function') scopeCleanups.push(result)
       },
     })
-    expect(logoutUnregistered).toBe(false)
+    expect(scopeCleanups).toHaveLength(1)
+    scopeCleanups[0]!()
+    expect(unregistered).toEqual(['scoped'])
+
+    // Fallback path: repeated reloads replace the previous hub and keep only one ctx.effect slot.
+    injectCb!({ deviceHub: makeHub('hub1'), connection })
+    injectCb!({ deviceHub: makeHub('hub2'), connection })
+    expect(bridgeEffectRegistrations).toBe(1)
+    expect(unregistered).toContain('hub1')
     for (const cleanup of cleanups) cleanup()
-    expect(logoutUnregistered).toBe(true)
+    expect(unregistered).toContain('hub2')
   })
 })

@@ -227,7 +227,14 @@ describe('SessionLedger', () => {
     })
 
     // Unchanged facts do not rewrite the file.
+    let saveCalls = 0
+    const originalSave = (ledger as unknown as { save: () => void }).save.bind(ledger)
+    ;(ledger as unknown as { save: () => void }).save = () => {
+      saveCalls += 1
+      originalSave()
+    }
     expect(ledger.updateDevice(record.id, { browser: 'Chrome', browserVersion: '131.0' })).toBe(false)
+    expect(saveCalls).toBe(0)
 
     // Switching browser drops the stale browserVersion while keeping concrete kind/model.
     expect(ledger.updateDevice(record.id, {
@@ -270,5 +277,14 @@ describe('SessionLedger', () => {
     })
     expect(local.setDeviceId(created.record.id, 'dev-fail')).toBe(false)
     expect(local.get(created.record.id)?.deviceId).toBeUndefined()
+
+    // Also verify rollback when restoring a previously assigned deviceId.
+    const local2 = new SessionLedger(file, { now: () => now })
+    local2.setSecretFingerprint('fp1')
+    const created2 = local2.create({ username: 'admin', expiresAt: now + 60_000 })
+    expect(local2.setDeviceId(created2.record.id, 'dev-old')).toBe(true)
+    ;(local2 as unknown as { save: () => void }).save = () => { throw new Error('disk full') }
+    expect(local2.setDeviceId(created2.record.id, 'dev-new')).toBe(false)
+    expect(local2.get(created2.record.id)?.deviceId).toBe('dev-old')
   })
 })

@@ -331,7 +331,7 @@ export function formatMetaEntries(meta?: EventLogMeta, locale?: UiLocale): MetaD
     const fallbackLabel = Object.prototype.hasOwnProperty.call(META_KEY_LABELS, key)
       ? META_KEY_LABELS[key]
       : key
-    const label = labelKey !== undefined ? translate(labelKey, undefined, locale) : (fallbackLabel ?? key)
+    const label = labelKey !== undefined ? translate(labelKey, undefined, locale) : fallbackLabel
     let value: string
     if (typeof raw === 'boolean') {
       value = translate(raw ? 'logs.meta.boolTrue' : 'logs.meta.boolFalse', undefined, locale)
