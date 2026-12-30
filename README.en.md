@@ -11,7 +11,7 @@
   <a href="https://www.npmjs.com/package/dsh-web-startup-auth"><img alt="npm monthly downloads" src="https://img.shields.io/npm/dm/dsh-web-startup-auth?style=flat-square&color=10b981" /></a>
   <a href="https://www.npmjs.com/package/dsh-web-startup-auth"><img alt="npm total downloads" src="https://img.shields.io/npm/dt/dsh-web-startup-auth?style=flat-square&color=0ea5e9" /></a>
   <a href="./LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" /></a>
-  <img alt="dsh peer range" src="https://img.shields.io/badge/dsh-%E2%89%A50.1.7--rc.1%20%3C0.4.0-64748b?style=flat-square" />
+  <img alt="dsh peer range" src="https://img.shields.io/badge/dsh-%E2%89%A50.1.7--rc.1%20%3C0.5.0-64748b?style=flat-square" />
 </p>
 
 <p>
@@ -35,7 +35,7 @@ dsh plugin --profile web add dsh-web-startup-auth@latest
 
 ![Login page](docs/login-page.png)
 
-> Tracks only the official dsh `next` channel (not `alpha`). Current baseline: **0.4.0-rc.1**, peer range `>=0.1.7-rc.1 <0.5.0-0`; one artifact supports both dsh 0.2.2 and 0.2.3+. See [docs/upgrade-dsh-0.2.0-playbook.md](docs/upgrade-dsh-0.2.0-playbook.md).
+> Tracks only the official dsh `next` channel (not `alpha`). Current baseline: **0.4.0-rc.1** (smoke-tested compatible with **0.4.0-rc.2**), peer range `>=0.1.7-rc.1 <0.5.0-0`; one artifact supports both dsh 0.2.2 and 0.2.3+. See [docs/upgrade-dsh-0.2.0-playbook.md](docs/upgrade-dsh-0.2.0-playbook.md).
 
 ---
 
@@ -61,13 +61,23 @@ Replaces the stock [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deeps
     </td>
     <td width="50%" valign="top">
       <b>Settings "Remote &amp; Auth" Tab</b><br />
-      Includes Account &amp; Security, Remote Access, Updates &amp; Service, and Logs sub-tabs: password changes, session lifetime, access address, one-time QR/login links valid for a single use within two minutes, device pairing requests with owner approval, a device list with per-device sign-out (legacy login sessions and loopback browsers are adopted into the device list when Remote Access is opened or the WebSocket reconnects), one-click plugin and DSH host updates, structured event log filtering, and running version info (<a href="./docs/agent/settings-section.md">docs</a> · <a href="./docs/agent/remote-access.md">remote access</a>). On dsh 0.3.0+, the official Settings &rarr; Remote connection entry remains, but its panel is replaced with a takeover notice from the Remote &amp; Auth plugin and offers a temporary Unlock button for viewing the official panel (reloading or re-entering settings restores the notice).
+      Provides four sub-tabs — Account &amp; Security, Remote Access, Updates &amp; Service, and Logs — for credentials, session lifetime, remote onboarding, updates, restart/stop, structured event logs, and version info. On dsh 0.3.0+, the official Settings &rarr; Remote connection entry stays visible with a takeover notice from Remote &amp; Auth and a temporary Unlock button to view the official panel (restored on leaving settings or reload) (<a href="./docs/agent/settings-section.md">docs</a>).
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <b>Service Control &amp; CLI</b><br />
-      Gate-checked one-click upgrade of the global <code>@deepseek-ai/dsh</code> CLI (plugin compatibility and install layout are hard gates; target Node range mismatch is a non-blocking advisory) (background install, health check, rollback attempted on failure) plus one-click restart and stop for <code>dsh web</code> with self-respawn and supervisor exit-code modes. Ships <code>dsh web status</code>, <code>dsh web stop</code>, duplicate-start detection, and automatic log rotation (<a href="./docs/agent/dsh-upgrade.md">upgrade docs</a>).
+      <b>Remote Access &amp; Device Management</b><br />
+      Offers access URLs, one-time QR codes / login links (valid for 2 minutes, single use), device pairing requests with admin approval, and a device list with per-device sign-out (legacy sessions and loopback browsers are adopted automatically). When official Device Hub is available on dsh 0.4.0+, managed non-loopback sessions and pending pairings are synced with Client Hints device metadata and linked sign-out (<a href="./docs/agent/remote-access.md">remote access</a>).
+    </td>
+    <td width="50%" valign="top">
+      <b>Bilingual UI (EN / ZH)</b><br />
+      The login page, all four settings sub-tabs, the takeover notice, and server API errors support both English and Chinese, automatically following the DSH locale setting or browser preference with no extra setup.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <b>Service Control &amp; DSH Upgrade</b><br />
+      Supports one-click updates for this plugin and the global <code>@deepseek-ai/dsh</code> CLI (storage backup, background install, health check, rollback attempted on failure; Node range mismatch is a non-blocking warning), plus one-click restart / stop for <code>dsh web</code> in self-respawn or supervisor mode. Ships <code>dsh web status</code>, <code>dsh web stop</code>, duplicate-start detection, and bounded log rotation (<a href="./docs/agent/dsh-upgrade.md">upgrade docs</a>).
     </td>
     <td width="50%" valign="top">
       <b>Rate Limiting &amp; Puzzle Toy</b><br />
@@ -87,7 +97,7 @@ This plugin is a DSH **bundle**; its patch layer activates automatically after i
     <td width="50%" valign="top">
       <b>Option 1: official UI (recommended)</b><br /><br />
       Open <b>Plugins → Add plugin</b> in DSH's sidebar, enter <code>dsh-web-startup-auth</code>, install, and restart <code>dsh web</code>.<br /><br />
-      <sub>DSH keeps a 24-hour safety window on npm; pass an explicit version to get a just-published release immediately, e.g. <code>dsh-web-startup-auth@0.2.2</code>.</sub>
+      <sub>DSH keeps a 24-hour safety window on npm; pass an explicit version to get a just-published release immediately, e.g. <code>dsh-web-startup-auth@0.3.0</code>.</sub>
     </td>
     <td width="50%" valign="top">
       <b>Option 2: npm</b><br /><br />
@@ -148,7 +158,7 @@ dsh web --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem    # Enable HTTPS (
     <td width="50%" valign="top">
       <b>2. Daily Management &amp; CLI</b>
       <ol>
-        <li>Open <b>Settings &rarr; Remote &amp; Auth</b> to manage credentials, session lifetime, the puzzle toggle, plugin updates, restart/stop, and event logs.</li>
+        <li>Open <b>Settings &rarr; Remote &amp; Auth</b> to manage credentials, session lifetime, remote access (QR / pairing / devices), the puzzle toggle, plugin &amp; DSH upgrades, restart/stop, and event logs.</li>
         <li>Check status: <code>dsh web status</code> (or <code>--json</code>; exits <code>0</code> when running, else <code>1</code>).</li>
         <li>Stop server: <code>dsh web stop</code> (sends <code>SIGTERM</code>, waits 8 s); pass <code>--force</code> to escalate to <code>SIGKILL</code>.</li>
       </ol>
@@ -171,6 +181,8 @@ dsh web --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem    # Enable HTTPS (
 | `DSH_WEB_EVENT_LOG_FILE` | `$DSH_HOME/web-auth-events.jsonl` | Plugin-only structured event log (foreground &amp; background, redacted, auto-rotated) |
 | `DSH_WEB_UPGRADE_FILE` | `$DSH_HOME/web-dsh-upgrade.json` | DSH host upgrade journal (atomic write, mode `0600`; phase, versions, worker PID, rollback outcome; pre-upgrade storage backup lives at derived `<path>.storage-backup` and is removed on ack, except after `rollback-failed` where it is kept for manual recovery) |
 | `DSH_WEB_UPGRADE_LOG_FILE` | `$DSH_HOME/web-dsh-upgrade.log` | DSH host upgrade worker log (phases, installer output, failure diagnostics) |
+
+The session ledger `web-auth-sessions.json` (mode `0600`, storing only session digests and device metadata) lives alongside `DSH_WEB_AUTH_FILE` and has no separate environment variable.
 
 </details>
 
@@ -288,6 +300,7 @@ npm run build       # clean lib/ and run tsc + tsdown
     <a href="./docs/agent/ipv6-bind.md">IPv6 Bind</a> ·
     <a href="./docs/agent/settings-section.md">Settings Panel</a> ·
     <a href="./docs/agent/remote-access.md">Remote Access</a> ·
+    <a href="./docs/agent/dsh-upgrade.md">DSH Upgrade</a> ·
     <a href="./docs/agent/human-verification.md">Slider &amp; Rate Limit</a> ·
     <a href="./AGENTS.md">AGENTS.md</a> ·
     <a href="./LICENSE">MIT License</a>

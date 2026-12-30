@@ -11,7 +11,7 @@
   <a href="https://www.npmjs.com/package/dsh-web-startup-auth"><img alt="npm monthly downloads" src="https://img.shields.io/npm/dm/dsh-web-startup-auth?style=flat-square&color=10b981" /></a>
   <a href="https://www.npmjs.com/package/dsh-web-startup-auth"><img alt="npm total downloads" src="https://img.shields.io/npm/dt/dsh-web-startup-auth?style=flat-square&color=0ea5e9" /></a>
   <a href="./LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" /></a>
-  <img alt="dsh peer range" src="https://img.shields.io/badge/dsh-%E2%89%A50.1.7--rc.1%20%3C0.4.0-64748b?style=flat-square" />
+  <img alt="dsh peer range" src="https://img.shields.io/badge/dsh-%E2%89%A50.1.7--rc.1%20%3C0.5.0-64748b?style=flat-square" />
 </p>
 
 <p>
@@ -35,7 +35,7 @@ dsh plugin --profile web add dsh-web-startup-auth@latest
 
 ![登录页](docs/login-page.png)
 
-> 仅跟进官方 dsh `next` 通道（不跟 `alpha`），当前基线 **0.4.0-rc.1**，peer 范围 `>=0.1.7-rc.1 <0.5.0-0`；同一份产物兼容 dsh 0.2.2 与 0.2.3+。详见 [docs/upgrade-dsh-0.2.0-playbook.md](docs/upgrade-dsh-0.2.0-playbook.md)。
+> 仅跟进官方 dsh `next` 通道（不跟 `alpha`），当前基线 **0.4.0-rc.1**（已实测兼容 **0.4.0-rc.2**），peer 范围 `>=0.1.7-rc.1 <0.5.0-0`；同一份产物兼容 dsh 0.2.2 与 0.2.3+。详见 [docs/upgrade-dsh-0.2.0-playbook.md](docs/upgrade-dsh-0.2.0-playbook.md)。
 
 ---
 
@@ -61,13 +61,23 @@ dsh plugin --profile web add dsh-web-startup-auth@latest
     </td>
     <td width="50%" valign="top">
       <b>设置面板「远程&amp;认证」</b><br />
-      内置「账号与安全」「远程访问」「更新与服务」「日志」四个子标签：支持改密、调会话期；「远程访问」提供访问地址、2 分钟内单次使用的二维码/登录链接、设备配对申请与审批、设备列表与按设备退出登录（旧版登录会话与本机免登录浏览器在打开「远程访问」或 WebSocket 重连时自动纳入设备列表）；另含插件与 DSH 本体的一键升级、结构化事件日志与运行版本（<a href="./docs/agent/settings-section.md">说明</a> · <a href="./docs/agent/remote-access.md">远程访问</a>）。在 dsh 0.3.0+ 上，官方设置里的「远程连接」入口会保留，但内容替换为「远程&认证」插件的接管说明，并提供临时「解锁」按钮查看官方界面（刷新或重新进入设置后恢复接管）。
+      内置「账号与安全」「远程访问」「更新与服务」「日志」四个子标签，集中管理账号密码、会话有效期、远程接入、更新、服务启停、结构化事件日志与运行版本。在 dsh 0.3.0+ 上保留官方「远程连接」入口，内容替换为「远程&amp;认证」接管说明，并提供临时「解锁」按钮查看官方页面（离开设置或刷新后恢复接管）（<a href="./docs/agent/settings-section.md">说明</a>）。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <b>服务控制与 CLI</b><br />
-      面板支持在兼容性与安装方式闸门检查通过后一键升级全局 <code>@deepseek-ai/dsh</code>（目标 Node 声明不符时给出软提醒仍可升级）（后台安装、健康检查、失败时尝试自动回滚）与一键重启 / 停止 <code>dsh web</code>，支持自重启与退出码托管双模式；提供 <code>dsh web status</code>、<code>dsh web stop</code>、重复启动提示与日志自动轮转（<a href="./docs/agent/dsh-upgrade.md">升级说明</a>）。
+      <b>远程接入与设备管理</b><br />
+      提供访问地址、2 分钟单次有效二维码 / 登录链接、设备配对申请与管理员审批，以及设备列表与按设备退出登录（旧会话与本机免登录浏览器自动纳入列表）。在 dsh 0.4.0+ 存在官方 Device Hub 时，自动同步受管非回环会话与待审批配对，借助 Client Hints 补全浏览器 / 系统 / 型号信息，并联动官方页退出登录（<a href="./docs/agent/remote-access.md">远程访问</a>）。
+    </td>
+    <td width="50%" valign="top">
+      <b>中英双语界面</b><br />
+      登录页、设置面板四个子标签、官方入口接管页与服务端错误提示均支持中文 / English，自动跟随 DSH 语言设置或浏览器首选语言切换，无需手动配置。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <b>服务控制与 DSH 升级</b><br />
+      支持一键升级本插件与全局 <code>@deepseek-ai/dsh</code>（先备份存储、后台安装与健康检查，失败时尝试自动回滚；目标 Node 版本不符仅作软提醒不拦截），以及一键重启 / 停止 <code>dsh web</code>（自重启与退出码托管双模式）；附 <code>dsh web status</code>、<code>dsh web stop</code>、重复启动提示与日志有界轮转（<a href="./docs/agent/dsh-upgrade.md">升级说明</a>）。
     </td>
     <td width="50%" valign="top">
       <b>限流与拼图彩蛋</b><br />
@@ -87,7 +97,7 @@ dsh plugin --profile web add dsh-web-startup-auth@latest
     <td width="50%" valign="top">
       <b>方式一：官方界面安装（推荐）</b><br /><br />
       打开 DSH 侧边栏 <b>插件 → 添加插件</b>，输入 <code>dsh-web-startup-auth</code> 安装并重启 <code>dsh web</code>。<br /><br />
-      <sub>DSH 的 npm 渠道有 24 小时防范期；如需立即安装刚发布的新版，请带版本号，例如 <code>dsh-web-startup-auth@0.2.2</code>。</sub>
+      <sub>DSH 的 npm 渠道有 24 小时防范期；如需立即安装刚发布的新版，请带版本号，例如 <code>dsh-web-startup-auth@0.3.0</code>。</sub>
     </td>
     <td width="50%" valign="top">
       <b>方式二：npm 安装</b><br /><br />
@@ -148,7 +158,7 @@ dsh web --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem    # 启用 HTTPS�
     <td width="50%" valign="top">
       <b>2. 日常管理与排障</b>
       <ol>
-        <li>打开 <b>设置 → 远程&amp;认证</b> 管理账号、会话有效期、拼图开关、插件升级、服务启停与日志。</li>
+        <li>打开 <b>设置 → 远程&amp;认证</b> 管理账号、会话有效期、远程访问（二维码 / 配对 / 设备）、拼图开关、插件与 DSH 升级、服务启停与日志。</li>
         <li>命令行查看状态：<code>dsh web status</code>（或加 <code>--json</code>，运行中退出码 <code>0</code>，否则 <code>1</code>）。</li>
         <li>命令行停止服务：<code>dsh web stop</code>（发 <code>SIGTERM</code> 等待 8 秒），超时可加 <code>--force</code> 发送 <code>SIGKILL</code>。</li>
       </ol>
@@ -171,6 +181,8 @@ dsh web --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem    # 启用 HTTPS�
 | `DSH_WEB_EVENT_LOG_FILE` | `$DSH_HOME/web-auth-events.jsonl` | 插件自身结构化事件日志（前后台均记录，敏感字段脱敏，自动轮转） |
 | `DSH_WEB_UPGRADE_FILE` | `$DSH_HOME/web-dsh-upgrade.json` | DSH 本体升级 journal（原子写、权限 `0600`；阶段、版本、worker PID 与回滚结果；升级前存储备份存于其派生目录 `<该路径>.storage-backup`，ack 时清理，`rollback-failed` 除外保留供人工恢复） |
 | `DSH_WEB_UPGRADE_LOG_FILE` | `$DSH_HOME/web-dsh-upgrade.log` | DSH 本体升级 worker 日志（阶段、安装输出与失败诊断） |
+
+会话账本 `web-auth-sessions.json`（权限 `0600`，仅存会话摘要与设备信息）默认存放在 `DSH_WEB_AUTH_FILE` 同目录下，无独立环境变量。
 
 </details>
 
@@ -288,6 +300,7 @@ npm run build       # 清空 lib/ 并执行 tsc + tsdown
     <a href="./docs/agent/ipv6-bind.md">IPv6 绑定</a> ·
     <a href="./docs/agent/settings-section.md">设置面板</a> ·
     <a href="./docs/agent/remote-access.md">远程访问</a> ·
+    <a href="./docs/agent/dsh-upgrade.md">DSH 升级</a> ·
     <a href="./docs/agent/human-verification.md">滑块与限流</a> ·
     <a href="./AGENTS.md">AGENTS.md</a> ·
     <a href="./LICENSE">MIT License</a>
